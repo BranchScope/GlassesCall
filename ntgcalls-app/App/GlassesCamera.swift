@@ -29,44 +29,18 @@ final class GlassesCamera {
         }
     }
 
-    /// What is asked of the glasses. Bluetooth is the bottleneck, and Meta says that asking for less can give a better
-    /// picture than heavy compression.
-    enum Quality: String, CaseIterable {
-        case sharp
-        case smooth
-
-        var size: (width: Int, height: Int) {
-            switch self {
-            case .sharp:
-                return (504, 896)
-            case .smooth:
-                return (360, 640)
-            }
-        }
-
-        fileprivate var resolution: StreamingResolution {
-            switch self {
-            case .sharp:
-                return .medium
-            case .smooth:
-                return .low
-            }
-        }
-    }
-
-    static let framesPerSecond = 24
-
-    /// Used from the next start on.
-    var quality = Quality(rawValue: UserDefaults.standard.string(forKey: "GlassesCamera.quality") ?? "") ?? .smooth {
-        didSet {
-            UserDefaults.standard.set(self.quality.rawValue, forKey: "GlassesCamera.quality")
-        }
-    }
+    /// What is asked of the glasses. Bluetooth is the bottleneck. At 24 pictures a second they went down to 360 x 640 and
+    /// 15 pictures after half a minute, with a jam on the way that made the video fall behind. So ask only for what lasts:
+    /// 15 is the fewest they go down to by themselves, and this leaves more room for each picture.
+    static let width = 504
+    static let height = 896
+    static let framesPerSecond = 15
 
     private(set) var state: State = .off
 
     /// Called on any thread.
-    @ObservationIgnored var frameHandler: (@Sendable (CVPixelBuffer) -> Void)?
+    /// The second value is when the glasses took the picture, in seconds of their own clock.
+    @ObservationIgnored var frameHandler: (@Sendable (CVPixelBuffer, Double) -> Void)?
     /// The glasses are connected and about to film. Meta wants their sound to be ready before that.
     @ObservationIgnored var soundHandler: (@MainActor () async -> Void)?
 
@@ -287,7 +261,7 @@ final class GlassesCamera {
         await self.soundHandler?()
         try Task.checkCancellation()
 
-        let configuration = StreamConfiguration(videoCodec: .raw, resolution: self.quality.resolution, frameRate: UInt(Self.framesPerSecond))
+        let configuration = StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: UInt(Self.framesPerSecond))
         guard let camera = try SlowSteps.shared.run("opening the glasses' camera", { try session.addCamera(config: configuration) }) else {
             throw StreamDropped(reason: self.lastError ?? "The camera on the glasses is busy.")
         }
@@ -305,7 +279,7 @@ final class GlassesCamera {
         let frameHandler = self.frameHandler
         stream.videoFramePublisher.listen { frame in
             if let pixelBuffer = CMSampleBufferGetImageBuffer(frame.sampleBuffer) {
-                frameHandler?(pixelBuffer)
+                frameHandler?(pixelBuffer, CMSampleBufferGetPresentationTimeStamp(frame.sampleBuffer).seconds)
             }
         }.store(in: self.tokens)
         SlowSteps.shared.run("starting the glasses' camera") { stream.start() }

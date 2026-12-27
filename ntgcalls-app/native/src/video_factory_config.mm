@@ -1,6 +1,8 @@
 // The iPhone's version of wrtc/src/video_factory/video_factory_config.cpp: H264 in the phone's video chip, VP8 and VP9 in
 // software.
 #include <memory>
+#include <api/environment/environment_factory.h>
+#include <media/engine/simulcast_encoder_adapter.h>
 #include <wrtc/video_factory/video_factory_config.hpp>
 #include <wrtc/video_factory/software/google/google.hpp>
 
@@ -12,7 +14,17 @@
 namespace wrtc::video_factory {
 
     VideoFactoryConfig::VideoFactoryConfig() {
-        encoders.emplace_back(webrtc::ObjCToNativeVideoEncoderFactory([[RTC_OBJC_TYPE(RTCVideoEncoderFactoryH264) alloc] init]));
+        // Group calls send the video in several sizes at once. Apple's encoder makes one, and without the adapter it left
+        // the others out, and WebRTC complained about a stalled encoder.
+        const std::shared_ptr<webrtc::VideoEncoderFactory> h264 = webrtc::ObjCToNativeVideoEncoderFactory([[RTC_OBJC_TYPE(RTCVideoEncoderFactoryH264) alloc] init]);
+        encoders.emplace_back(
+            [h264] {
+                return h264->GetSupportedFormats();
+            },
+            [h264](const webrtc::SdpVideoFormat& format) {
+                return std::make_unique<webrtc::SimulcastEncoderAdapter>(webrtc::CreateEnvironment(), h264.get(), nullptr, format);
+            }
+        );
         decoders.emplace_back(webrtc::ObjCToNativeVideoDecoderFactory([[RTC_OBJC_TYPE(RTCVideoDecoderFactoryH264) alloc] init]));
 
         add_software_encoders(encoders);

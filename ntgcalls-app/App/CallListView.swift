@@ -4,6 +4,7 @@ struct CallListView: View {
     let telegram: TelegramService
     let glasses: GlassesCamera
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var session: CallSession?
     @State private var isConfirmingLogOut = false
     @State private var isShowingLog = false
@@ -37,7 +38,7 @@ struct CallListView: View {
                 }
             }
             .refreshable {
-                await self.telegram.loadChats()
+                await self.telegram.refreshCalls()
             }
             .navigationTitle("Video chats")
             .toolbar {
@@ -61,6 +62,12 @@ struct CallListView: View {
                         try? await self.telegram.logOut()
                     }
                 }
+            }
+        }
+        // Only while the list is on the screen: a call needs the connection for itself.
+        .task(id: self.session == nil && self.scenePhase == .active) {
+            if self.session == nil, self.scenePhase == .active {
+                await self.telegram.watchCalls()
             }
         }
         .fullScreenCover(item: self.$session) { session in

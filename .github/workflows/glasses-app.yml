@@ -15,9 +15,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  native:
+  app:
     runs-on: xcode-27
     timeout-minutes: 90
+    env:
+      PACKAGES_DIR: /Users/Shared/swift-packages
+      BUILD_DIR: /Users/Shared/app-build
     steps:
       - uses: actions/checkout@v7
 
@@ -29,10 +32,14 @@ jobs:
           key: ntgcalls-ios-${{ hashFiles('ntgcalls-app/native/**') }}
 
       - name: Tools
-        if: steps.finished.outputs.cache-hit != 'true'
         run: |
           sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
           xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+
+      - name: Tools for ntgcalls
+        if: steps.finished.outputs.cache-hit != 'true'
+        run: |
           command -v ninja || brew install ninja
           cmake --version
 
@@ -42,26 +49,11 @@ jobs:
           bash ntgcalls-app/ci/report.sh "ntgcalls"
           bash ntgcalls-app/native/build.sh "$RUNNER_TEMP/native-work" "$RUNNER_TEMP/native-output"
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: NTGCalls
-          path: ${{ runner.temp }}/native-output
-          retention-days: 3
-
-  app:
-    needs: native
-    runs-on: xcode-27
-    timeout-minutes: 60
-    env:
-      PACKAGES_DIR: /Users/Shared/swift-packages
-      BUILD_DIR: /Users/Shared/app-build
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: NTGCalls
-          path: ntgcalls-app/Frameworks
+      - name: Put ntgcalls into the app
+        run: |
+          mkdir -p ntgcalls-app/Frameworks
+          cp -R "$RUNNER_TEMP/native-output/" ntgcalls-app/Frameworks/
+          ls ntgcalls-app/Frameworks/NTGCalls.xcframework
 
       - name: Keep the downloaded packages for next time
         uses: actions/cache@v6
@@ -78,11 +70,6 @@ jobs:
           path: ${{ env.BUILD_DIR }}
           key: compiled-${{ hashFiles('ntgcalls-app/project.yml') }}
           restore-keys: compiled-
-
-      - name: Tools
-        run: |
-          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
-          command -v xcodegen || brew install xcodegen
 
       - name: Build the app
         env:

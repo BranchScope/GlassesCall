@@ -12,6 +12,10 @@ final class VideoStatistics: @unchecked Sendable {
         var skipped = 0.0
         /// The longest time without a new picture, in milliseconds.
         var longestGap = 0
+        /// How far the video has fallen behind since it started, in milliseconds.
+        var delay = 0
+        /// What ntgcalls says about its video encoder.
+        var encoder = "none"
         /// What handing one picture to ntgcalls takes on average, in milliseconds.
         var sendingTime = 0.0
         /// 100 % is one processor core.
@@ -35,6 +39,9 @@ final class VideoStatistics: @unchecked Sendable {
     private var counters = Counters()
     private var reading = Reading()
     private var lastArrival = 0.0
+    private var lastPictureTime = 0.0
+    /// The clock of the glasses and the phone's differ by this much when a picture arrives without delay.
+    private var smallestOffset: Double?
     private var lastTick = 0.0
     private var lastProcessorTime = 0.0
     private var ticks = 0
@@ -46,6 +53,7 @@ final class VideoStatistics: @unchecked Sendable {
                 self.counters = Counters()
                 self.reading = Reading()
                 self.lastArrival = 0
+                self.smallestOffset = nil
             }
             self.ticks = 0
             self.lastTick = ProcessInfo.processInfo.systemUptime
@@ -67,7 +75,11 @@ final class VideoStatistics: @unchecked Sendable {
         }
     }
 
-    func countArrival(_ pixelBuffer: CVPixelBuffer) {
+    func note(encoder: String) {
+        self.lock.withLock { self.reading.encoder = encoder }
+    }
+
+    func countArrival(_ pixelBuffer: CVPixelBuffer, takenAt pictureTime: Double) {
         let now = ProcessInfo.processInfo.systemUptime
         self.lock.withLock {
             self.counters.arrived += 1
@@ -75,6 +87,15 @@ final class VideoStatistics: @unchecked Sendable {
                 self.counters.longestGap = max(self.counters.longestGap, now - self.lastArrival)
             }
             self.lastArrival = now
+            if pictureTime.isFinite {
+                let offset = now - pictureTime
+                // A clock that jumps belongs to a new stream.
+                let isNewStream = pictureTime < self.lastPictureTime || pictureTime - self.lastPictureTime > 10
+                self.lastPictureTime = pictureTime
+                let smallest = isNewStream ? offset : min(self.smallestOffset ?? offset, offset)
+                self.smallestOffset = smallest
+                self.reading.delay = Int((offset - smallest) * 1000)
+            }
             self.reading.size = "\(CVPixelBufferGetWidth(pixelBuffer)) x \(CVPixelBufferGetHeight(pixelBuffer))"
         }
     }
@@ -126,10 +147,10 @@ final class VideoStatistics: @unchecked Sendable {
         }
         if self.ticks % 5 == 0 || self.ticks == 2 {
             let numbers = String(
-                format: "The glasses deliver %.1f pictures a second (%@, longest pause %d ms). %.1f shown, %.1f sent, %.1f skipped. Sending one takes %.1f ms. Processor %d %%, temperature %@.",
-                reading.arrived, reading.size, reading.longestGap, reading.shown, reading.sent, reading.skipped, reading.sendingTime, reading.processor, Self.temperature()
+                format: "The glasses deliver %.1f pictures a second (%@, longest pause %d ms, %d ms behind). %.1f shown, %.1f sent, %.1f skipped. Sending one takes %.1f ms. Processor %d %%, temperature %@. %@",
+                reading.arrived, reading.size, reading.longestGap, reading.delay, reading.shown, reading.sent, reading.skipped, reading.sendingTime, reading.processor, Self.temperature(), reading.encoder
             )
-            CallLog.shared.write(.video, numbers, level: reading.arrived < 8 ? .warning : .info)
+            CallLog.shared.write(.video, numbers, level: reading.arrived < 8 || reading.delay > 1000 ? .warning : .info)
         }
     }
 

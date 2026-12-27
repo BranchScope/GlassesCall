@@ -215,10 +215,14 @@ namespace {
 
 + (void)setLogHandler:(void (^)(NSString *))handler {
     using ntgcalls::utils::LogSink;
-    LogSink::set_min_level(LogSink::Source::Self, LogSink::Level::Info);
+    LogSink::set_min_level(LogSink::Source::Self, LogSink::Level::Debug);
     LogSink::set_min_level(LogSink::Source::WebRTC, LogSink::Level::Warning);
     void (^copy)(NSString *) = [handler copy];
     LogSink::register_logger([copy](const LogSink::LogMessage& message) {
+        // Of the details, only what the video encoder and decoders report about themselves.
+        if (message.level == LogSink::Level::Debug && message.file.find("video_report") == std::string::npos) {
+            return;
+        }
         @autoreleasepool {
             copy([NSString stringWithFormat:@"%s:%u %@", message.file.c_str(), message.line, [NSString stringWithUTF8String:message.message.c_str()] ?: @""]);
         }

@@ -20,12 +20,12 @@ A small iPhone app that joins Telegram group video chats with your Ray-Ban Meta 
 ## Use it
 
 1. Log in with your phone number. Telegram sends the code to your other Telegram app. The login stays on the phone; type it only into the app.
-2. Pick a video chat. The list shows the groups and channels where one is open. Pull down to refresh.
+2. Pick a video chat. The list shows the groups and channels where one is open. It follows the groups that had one before and your latest groups, 15 in all, closely; others can take longer to appear. Pull down to ask Telegram at once.
 3. Press the glasses button. The first time, Meta AI opens twice, once to link the app and once to allow the camera. Come back each time.
 
 The others see your video once the picture from the glasses arrives.
 
-You join muted, with the iPhone's sound. Turning on the glasses switches the sound and the microphone to them and turns the microphone on; turning them off goes back to the iPhone, muted. The settings button lets you choose the iPhone's sound instead, also while the glasses film. There you also choose between sharper and smoother video.
+You join muted, with the iPhone's sound. Turning on the glasses switches the sound and the microphone to them and turns the microphone on; turning them off goes back to the iPhone, muted. The settings button lets you choose the iPhone's sound instead, also while the glasses film.
 
 ## When something does not work
 
@@ -41,7 +41,7 @@ The logs are also in the Files app under **On My iPhone > Glasses Call > Logs**.
 - Group video chats only. One-to-one calls and starting a video chat are not there yet.
 - You cannot be in the same video chat with the Telegram app at the same time with the same account.
 - Live streams, and chats so large that you may only listen, do not work.
-- Video from the glasses comes over Bluetooth, at up to 504 x 896 (sharper) or 360 x 640 (smoother) and 24 frames per second.
+- Video from the glasses comes over Bluetooth, at up to 504 x 896 and 15 frames per second. The glasses lower the size by themselves when Bluetooth gets slow.
 
 ## How it works
 

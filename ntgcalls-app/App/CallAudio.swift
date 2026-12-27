@@ -23,6 +23,8 @@ final class CallAudio: @unchecked Sendable {
         var pieces = 0
         /// The loudest recent sample, from 0 to 1.
         var level: Float = 0
+        /// How much louder the voice is made.
+        var gain: Float = 1
         var restarts = 0
         var problem: String?
     }
@@ -234,6 +236,7 @@ final class CallAudio: @unchecked Sendable {
 
         self.status.pieces = reading.pieces
         self.status.level = reading.level
+        self.status.gain = reading.gain
         self.updateRoute()
         self.statusHandler?(self.status)
     }
@@ -248,6 +251,7 @@ final class CallAudio: @unchecked Sendable {
         let start = ProcessInfo.processInfo.systemUptime
         do {
             try self.configureSession()
+            self.raiseInputGain()
             try self.startEngine()
             self.status.problem = nil
             let seconds = ProcessInfo.processInfo.systemUptime - start
@@ -306,6 +310,13 @@ final class CallAudio: @unchecked Sendable {
         }
     }
 
+    private func raiseInputGain() {
+        let session = AVAudioSession.sharedInstance()
+        if session.isInputGainSettable {
+            try? session.setInputGain(1)
+        }
+    }
+
     private func stopEngine() {
         self.engine.inputNode.removeTap(onBus: 0)
         self.engine.stop()
@@ -336,7 +347,7 @@ final class CallAudio: @unchecked Sendable {
         engine.connect(source, to: engine.mainMixerNode, format: playbackFormat)
 
         let inputFormat = engine.inputNode.outputFormat(forBus: 0)
-        guard let recorder = Recorder(inputFormat: inputFormat, meter: self.meter, handler: { [weak self] piece in
+        guard let recorder = Recorder(inputFormat: inputFormat, leveler: VoiceLeveler(maximumGain: self.microphone == .bluetooth ? 12 : 6), meter: self.meter, handler: { [weak self] piece in
             self?.captureHandler?(piece)
         }) else {
             throw AudioError(errorDescription: "The microphone cannot be used (\(inputFormat.sampleRate) Hz, \(inputFormat.channelCount) channels).")
@@ -363,9 +374,10 @@ private final class Recorder {
     private let converter: AVAudioConverter
     private let meter: SoundMeter
     private let handler: (Data) -> Void
+    private var leveler: VoiceLeveler
     private var pending = Data()
 
-    init?(inputFormat: AVAudioFormat, meter: SoundMeter, handler: @escaping (Data) -> Void) {
+    init?(inputFormat: AVAudioFormat, leveler: VoiceLeveler, meter: SoundMeter, handler: @escaping (Data) -> Void) {
         guard
             inputFormat.sampleRate > 0,
             inputFormat.channelCount > 0,
@@ -377,6 +389,7 @@ private final class Recorder {
         }
         self.monoFormat = monoFormat
         self.converter = converter
+        self.leveler = leveler
         self.meter = meter
         self.handler = handler
     }
@@ -418,11 +431,70 @@ private final class Recorder {
 
         self.pending.append(UnsafeBufferPointer(start: samples[0], count: Int(output.frameLength)))
         while self.pending.count >= CallAudio.bytesPerPiece {
-            let piece = Data(self.pending.prefix(CallAudio.bytesPerPiece))
+            var piece = Data(self.pending.prefix(CallAudio.bytesPerPiece))
             self.pending = Data(self.pending.dropFirst(CallAudio.bytesPerPiece))
-            self.meter.add(piece)
+            self.leveler.process(&piece)
+            self.meter.add(piece, gain: self.leveler.gain)
             self.handler(piece)
         }
+    }
+}
+
+/// Brings a quiet voice up to a normal volume. The glasses' microphone is quiet, and nothing after this makes it louder.
+private struct VoiceLeveler {
+    /// How loud speech should be on average, with 1 as the loudest possible sound.
+    private static let target: Float = 0.12
+    /// Anything quieter counts as silence and does not change the volume, or the noise would swell in every pause.
+    private static let silence: Float = 0.003
+
+    let maximumGain: Float
+    private(set) var gain: Float = 1
+    private var speech: Float = 0
+
+    init(maximumGain: Float) {
+        self.maximumGain = maximumGain
+    }
+
+    mutating func process(_ piece: inout Data) {
+        let maximumGain = self.maximumGain
+        var gain = self.gain
+        var speech = self.speech
+        piece.withUnsafeMutableBytes { bytes in
+            let samples = bytes.bindMemory(to: Int16.self)
+            guard !samples.isEmpty else {
+                return
+            }
+            let energy = samples.reduce(Float(0)) { sum, sample in
+                let value = Float(sample) / 32768
+                return sum + value * value
+            }
+            let loudness = (energy / Float(samples.count)).squareRoot()
+            if loudness > Self.silence {
+                // Much quieter than the voice so far is a pause: forget the voice only slowly then.
+                let isPause = loudness < speech * 0.3
+                speech += (loudness - speech) * (loudness > speech ? 0.25 : isPause ? 0.001 : 0.01)
+            }
+            let wanted = speech > 0 ? min(max(Self.target / speech, 1), maximumGain) : 1
+            // Quickly quieter, slowly louder.
+            let next = gain + (wanted - gain) * (wanted < gain ? 0.3 : 0.03)
+            let step = (next - gain) / Float(samples.count)
+            for index in samples.indices {
+                gain += step
+                samples[index] = Int16(Self.limit(Float(samples[index]) / 32768 * gain) * 32767)
+            }
+            gain = next
+        }
+        self.gain = gain
+        self.speech = speech
+    }
+
+    /// Rounds off peaks instead of cutting them.
+    private static func limit(_ value: Float) -> Float {
+        let size = abs(value)
+        guard size > 0.7 else {
+            return value
+        }
+        return (value < 0 ? -1 : 1) * (0.7 + 0.3 * tanh((size - 0.7) / 0.3))
     }
 }
 
@@ -431,18 +503,20 @@ private final class SoundMeter: @unchecked Sendable {
     struct Reading {
         var pieces = 0
         var level: Float = 0
+        var gain: Float = 1
         var hasHeardAnything = false
     }
 
     private let reading = OSAllocatedUnfairLock(initialState: Reading())
 
-    func add(_ piece: Data) {
+    func add(_ piece: Data, gain: Float) {
         let loudest = piece.withUnsafeBytes { bytes in
             bytes.bindMemory(to: Int16.self).reduce(Float(0)) { max($0, abs(Float($1))) } / 32768
         }
         self.reading.withLock { reading in
             reading.pieces += 1
             reading.level = max(loudest, reading.level * 0.97)
+            reading.gain = gain
             if loudest > 0 {
                 reading.hasHeardAnything = true
             }

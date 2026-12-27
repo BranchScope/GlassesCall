@@ -93,6 +93,13 @@ final class CallSession: Identifiable {
             if harmless.contains(where: { line.contains($0) }) {
                 return
             }
+            // What the encoder and the decoders report every few seconds. The encoder's goes into the video line of the log.
+            if line.hasPrefix("video_report.cpp") {
+                if let start = line.range(of: "Sending ") {
+                    videoStatistics.note(encoder: String(line[start.lowerBound...]))
+                }
+                return
+            }
             // ntgcalls' own files end in .cpp. Of WebRTC, only warnings and errors get here.
             let words = ["fail", "error", "unable", "invalid", "timeout"]
             let isTrouble = !line.contains(".cpp:") || words.contains { line.localizedCaseInsensitiveContains($0) }
@@ -148,8 +155,8 @@ final class CallSession: Identifiable {
             traffic.countPicture()
         }
         // Has to return quickly: the glasses' software may wait for it before it delivers the next picture.
-        glasses.frameHandler = { pixelBuffer in
-            videoStatistics.countArrival(pixelBuffer)
+        glasses.frameHandler = { pixelBuffer, time in
+            videoStatistics.countArrival(pixelBuffer, takenAt: time)
             glassesFeed.show(pixelBuffer)
             if videoGate.isOpen, !sender.add(LatestPictureQueue.Picture(pixelBuffer: pixelBuffer, rotation: 0)) {
                 videoStatistics.countSkipped()
@@ -368,14 +375,6 @@ final class CallSession: Identifiable {
         }
     }
 
-    func use(_ quality: GlassesCamera.Quality) {
-        self.glasses.quality = quality
-        CallLog.shared.write(.glasses, "You chose the \(quality.rawValue) video.")
-        if self.isCameraOn {
-            self.glasses.start()
-        }
-    }
-
     func toggleCamera() async {
         if self.isCameraOn {
             CallLog.shared.write(.glasses, "You turned the glasses off.")
@@ -413,9 +412,8 @@ final class CallSession: Identifiable {
         self.isSendingVideo = isEnabled
         self.videoGate.isOpen = false
         do {
-            let size = GlassesCamera.Quality.sharp.size
             try await self.onEngine {
-                try $0.setVideo(enabled: isEnabled, width: size.width, height: size.height, framesPerSecond: GlassesCamera.framesPerSecond)
+                try $0.setVideo(enabled: isEnabled, width: GlassesCamera.width, height: GlassesCamera.height, framesPerSecond: GlassesCamera.framesPerSecond)
             }
             // Pressed again in the meantime?
             guard self.isSendingVideo == isEnabled else {

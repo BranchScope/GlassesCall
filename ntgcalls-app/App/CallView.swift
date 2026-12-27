@@ -244,12 +244,6 @@ struct CallView: View {
                 Label("iPhone sound", systemImage: "iphone").tag(CallAudio.Microphone.phone)
                 Label("Glasses or headset sound", systemImage: "headphones").tag(CallAudio.Microphone.bluetooth)
             }
-            Picker("Video from the glasses", selection: Binding(get: { self.session.glasses.quality }, set: { quality in
-                self.session.use(quality)
-            })) {
-                Label("Sharper video", systemImage: "sparkles").tag(GlassesCamera.Quality.sharp)
-                Label("Smoother video", systemImage: "hare").tag(GlassesCamera.Quality.smooth)
-            }
         } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.title2)
@@ -258,7 +252,7 @@ struct CallView: View {
                 .foregroundStyle(.white)
         }
         .disabled(self.session.phase != .connected)
-        .accessibilityLabel("Sound and video settings")
+        .accessibilityLabel("Choose microphone and loudspeaker")
     }
 
     private func control(_ image: String, label: String, isOn: Bool, action: @escaping () async -> Void) -> some View {

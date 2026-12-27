@@ -76,6 +76,14 @@ final class TelegramService {
     @ObservationIgnored private var titles: [Int64: String] = [:]
     @ObservationIgnored private var videoChats: [Int64: VideoChat] = [:]
     @ObservationIgnored private var names: [Int64: String] = [:]
+    /// Groups and channels, as opposed to people.
+    @ObservationIgnored private var groups: Set<Int64> = []
+    @ObservationIgnored private var watchedChats: [Int64] = []
+    /// Chats that had a video chat before, the latest first. They are the likeliest to have one again.
+    @ObservationIgnored private var chatsWithCalls = (UserDefaults.standard.array(forKey: TelegramService.chatsWithCallsKey) as? [NSNumber] ?? []).map(\.int64Value)
+
+    private static let chatsWithCallsKey = "TelegramService.chatsWithCalls"
+    private static let maximumWatchedChats = 15
 
     init() {
         self.connect()
@@ -101,6 +109,12 @@ final class TelegramService {
             self.handle(value.authorizationState)
         case let .updateNewChat(value):
             self.titles[value.chat.id] = value.chat.title
+            switch value.chat.type {
+            case .chatTypeBasicGroup, .chatTypeSupergroup:
+                self.groups.insert(value.chat.id)
+            default:
+                break
+            }
             self.videoChats[value.chat.id] = value.chat.videoChat
             self.updateCalls()
         case let .updateChatTitle(value):
@@ -153,6 +167,10 @@ final class TelegramService {
             self.titles = [:]
             self.videoChats = [:]
             self.names = [:]
+            self.groups = []
+            self.watchedChats = []
+            self.chatsWithCalls = []
+            UserDefaults.standard.removeObject(forKey: Self.chatsWithCallsKey)
             self.calls = []
             self.connect()
         }
@@ -186,8 +204,9 @@ final class TelegramService {
                     systemLanguageCode: Locale.current.language.languageCode?.identifier ?? "en",
                     systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     useChatInfoDatabase: true,
-                    useFileDatabase: false,
-                    useMessageDatabase: false,
+                    useFileDatabase: true,
+                    // Without it, TDLib asks the server for the whole list of chats at every start.
+                    useMessageDatabase: true,
                     useSecretChats: false,
                     useTestDc: false
                 )
@@ -224,6 +243,7 @@ final class TelegramService {
         defer {
             self.isLoadingChats = false
         }
+        let start = ProcessInfo.processInfo.systemUptime
         for _ in 0 ..< 10 {
             do {
                 try await self.request { try await $0.loadChats(chatList: .chatListMain, limit: 100) }
@@ -232,6 +252,76 @@ final class TelegramService {
                 break
             }
         }
+        let seconds = ProcessInfo.processInfo.systemUptime - start
+        CallLog.shared.write(.telegram, String(format: "Loaded %d chats in %.1f seconds, %d with a video chat.", self.titles.count, seconds, self.calls.count))
+    }
+
+    /// Keeps the list of calls up to date until the task is cancelled.
+    ///
+    /// Telegram tells only about some groups at once when a video chat starts there. For a chat that is open, TDLib asks
+    /// the server by itself, right away and then again and again. So open those that matter. This marks nothing as read.
+    func watchCalls() async {
+        self.watchedChats = []
+        var opened: [Int64] = []
+        while !Task.isCancelled {
+            for chatId in await self.chatsToWatch() where opened.count < Self.maximumWatchedChats && !opened.contains(chatId) && !Task.isCancelled {
+                if await self.open(chatId) {
+                    opened.append(chatId)
+                    self.watchedChats = opened
+                }
+            }
+            try? await Task.sleep(for: .seconds(5))
+        }
+        for chatId in opened {
+            _ = try? await self.request { try await $0.closeChat(chatId: chatId) }
+        }
+    }
+
+    /// Asks about the watched chats now. What has changed arrives as updates.
+    func refreshCalls() async {
+        for chatId in self.watchedChats {
+            _ = try? await self.request { try await $0.closeChat(chatId: chatId) }
+            _ = await self.open(chatId)
+        }
+        try? await Task.sleep(for: .seconds(1))
+    }
+
+    private func open(_ chatId: Int64) async -> Bool {
+        do {
+            // After a start, TDLib knows a chat only once it has been asked for or loaded.
+            _ = try await self.request { try await $0.getChat(chatId: chatId) }
+            try await self.request { try await $0.openChat(chatId: chatId) }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// The chats that had a video chat before, then the groups with the latest messages.
+    private func chatsToWatch() async -> [Int64] {
+        guard self.loginStep == .ready else {
+            return []
+        }
+        var chatIds = Array(self.chatsWithCalls.prefix(Self.maximumWatchedChats))
+        if chatIds.count < Self.maximumWatchedChats, !self.isLoadingChats {
+            let latest = try? await self.request { try await $0.getChats(chatList: .chatListMain, limit: 100) }
+            for chatId in latest?.chatIds ?? [] where self.groups.contains(chatId) && !chatIds.contains(chatId) {
+                chatIds.append(chatId)
+                if chatIds.count == Self.maximumWatchedChats {
+                    break
+                }
+            }
+        }
+        return chatIds
+    }
+
+    private func remember(_ calls: [CallInfo]) {
+        let new = calls.map(\.chatId).filter { !self.chatsWithCalls.contains($0) }
+        guard !new.isEmpty else {
+            return
+        }
+        self.chatsWithCalls = Array((new + self.chatsWithCalls).prefix(Self.maximumWatchedChats))
+        UserDefaults.standard.set(self.chatsWithCalls.map { NSNumber(value: $0) }, forKey: Self.chatsWithCallsKey)
     }
 
     private func updateCalls() {
@@ -248,6 +338,7 @@ final class TelegramService {
         }
         if self.calls != calls {
             self.calls = calls
+            self.remember(calls)
         }
     }
 
