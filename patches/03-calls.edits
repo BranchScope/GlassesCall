@@ -1,0 +1,280 @@
+The camera sheet gets a fourth tab, and the flip button in a call can reach the glasses.
+
+=== FILE submodules/TelegramCallsUI/Sources/VideoChatScreen.swift
+=== FIND
+                    var isFrontCamera = true
+                    let videoCapturer = OngoingCallVideoCapturer()
+=== REPLACE
+                    let videoCapturer = OngoingCallVideoCapturer()
+=== FIND
+                            currentCall.requestVideo(capturer: videoCapturer, useFrontCamera: isFrontCamera)
+                        }, switchCamera: {
+                            Queue.mainQueue().after(0.1) {
+                                isFrontCamera = !isFrontCamera
+                                videoCapturer.switchVideoInput(isFront: isFrontCamera)
+                            }
+                        }, presentCaptureKitPicker:
+=== REPLACE
+                            currentCall.requestVideo(capturer: videoCapturer, useFrontCamera: videoCapturer.input == .front)
+                        }, switchCamera: { input in
+                            Queue.mainQueue().after(0.1) {
+                                videoCapturer.switchVideoInput(input)
+                            }
+                        }, presentCaptureKitPicker:
+=== END
+
+=== FILE submodules/TelegramCallsUI/Sources/CallControllerNodeV2.swift
+=== FIND
+                            }, switchCamera: { [weak self] in
+                                Queue.mainQueue().after(0.1) {
+                                    self?.call.switchVideoCamera()
+                                }
+=== REPLACE
+                            }, switchCamera: { [weak self] input in
+                                Queue.mainQueue().after(0.1) {
+                                    (self?.call as? PresentationCallImpl)?.switchVideoInput(input)
+                                }
+=== END
+
+=== FILE submodules/TelegramCallsUI/Sources/PresentationCall.swift
+=== FIND
+        self.useFrontCamera = !self.useFrontCamera
+        self.videoCapturer?.switchVideoInput(isFront: self.useFrontCamera)
+    }
+=== REPLACE
+        if let videoCapturer = self.videoCapturer {
+            self.switchVideoInput(videoCapturer.nextInput)
+        } else {
+            self.useFrontCamera = !self.useFrontCamera
+        }
+    }
+
+    func switchVideoInput(_ input: OngoingCallVideoCapturer.Input) {
+        if self.isMovedToConference {
+            return
+        }
+        self.useFrontCamera = input == .front
+        self.videoCapturer?.switchVideoInput(input)
+    }
+=== END
+
+=== FILE submodules/TelegramCallsUI/Sources/PresentationGroupCall.swift
+=== FIND
+        self.useFrontCamera = !self.useFrontCamera
+        self.videoCapturer?.switchVideoInput(isFront: self.useFrontCamera)
+    }
+=== REPLACE
+        if let videoCapturer = self.videoCapturer {
+            let input = videoCapturer.nextInput
+            self.useFrontCamera = input == .front
+            videoCapturer.switchVideoInput(input)
+        } else {
+            self.useFrontCamera = !self.useFrontCamera
+        }
+    }
+=== END
+
+=== FILE submodules/TelegramCallsUI/Sources/VoiceChatCameraPreviewController.swift
+=== FIND
+import AccountContext
+import TelegramPresentationData
+=== REPLACE
+import AccountContext
+import TelegramVoip
+import TelegramPresentationData
+=== FIND
+    private let switchCamera: () -> Void
+=== REPLACE
+    private let switchCamera: (OngoingCallVideoCapturer.Input) -> Void
+=== FIND
+switchCamera: @escaping () -> Void, presentCaptureKitPicker:
+=== REPLACE
+switchCamera: @escaping (OngoingCallVideoCapturer.Input) -> Void, presentCaptureKitPicker:
+=== FIND
+        self.controllerNode.switchCamera = { [weak self] in
+            self?.switchCamera()
+            self?.cameraNode.flip(withBackground: false)
+        }
+=== REPLACE
+        self.controllerNode.switchCamera = { [weak self] input, animated in
+            self?.switchCamera(input)
+            if animated {
+                self?.cameraNode.flip(withBackground: false)
+            }
+        }
+=== FIND
+        self.controllerNode.cancel = { [weak self] in
+            self?.dismiss()
+=== REPLACE
+        self.controllerNode.cancel = { [weak self] in
+            self?.controllerNode.leaveExternalCamera()
+            self?.dismiss()
+=== FIND
+    private var selectedTabIndex: Int = 1
+=== REPLACE
+    private var selectedTabIndex: Int = 1
+    private let tabCount: Int
+    private var currentInput: OngoingCallVideoCapturer.Input = .front
+    private var isPlaceholderVisible = false
+    private var externalStatus: ExternalCallCamera.Status = .idle
+    private let externalStatusDisposable = MetaDisposable()
+=== FIND
+    var switchCamera: (() -> Void)?
+=== REPLACE
+    var switchCamera: ((OngoingCallVideoCapturer.Input, _ animated: Bool) -> Void)?
+=== FIND
+        self.wheelNode = WheelControlNode(items: [
+=== REPLACE
+        var externalItems: [WheelControlNode.Item] = []
+        if ExternalCallCamera.shared.isAvailable {
+            externalItems.append(WheelControlNode.Item(title: ExternalCallCamera.shared.title))
+        }
+        self.tabCount = 3 + externalItems.count
+
+        self.wheelNode = WheelControlNode(items: [
+=== FIND
+VoiceChat_VideoPreviewBackCamera)], selectedIndex:
+=== REPLACE
+VoiceChat_VideoPreviewBackCamera)] + externalItems, selectedIndex:
+=== FIND
+            if let strongSelf = self {
+                if (index == 1 && strongSelf.selectedTabIndex == 2) || (index == 2 && strongSelf.selectedTabIndex == 1) {
+                    strongSelf.switchCamera?()
+                }
+                if index == 0 && [1, 2].contains(strongSelf.selectedTabIndex) {
+                    strongSelf.broadcastPickerView?.isHidden = false
+                    strongSelf.cameraNode.updateIsBlurred(isBlurred: true, light: false, animated: true)
+                    let transition = ContainedViewLayoutTransition.animated(duration: 0.3, curve: .easeInOut)
+                    transition.updateAlpha(node: strongSelf.placeholderTextNode, alpha: 1.0)
+                    transition.updateAlpha(node: strongSelf.placeholderIconNode, alpha: 1.0)
+                } else if [1, 2].contains(index) && strongSelf.selectedTabIndex == 0 {
+                    strongSelf.broadcastPickerView?.isHidden = true
+                    strongSelf.cameraNode.updateIsBlurred(isBlurred: false, light: false, animated: true)
+                    let transition = ContainedViewLayoutTransition.animated(duration: 0.3, curve: .easeInOut)
+                    transition.updateAlpha(node: strongSelf.placeholderTextNode, alpha: 0.0)
+                    transition.updateAlpha(node: strongSelf.placeholderIconNode, alpha: 0.0)
+                }
+                strongSelf.selectedTabIndex = index
+            }
+        }
+=== REPLACE
+            self?.selectTab(index)
+        }
+
+        if ExternalCallCamera.shared.isAvailable {
+            self.externalStatusDisposable.set((ExternalCallCamera.shared.status
+            |> deliverOnMainQueue).start(next: { [weak self] status in
+                guard let strongSelf = self else {
+                    return
+                }
+                strongSelf.externalStatus = status
+                strongSelf.updatePlaceholder()
+            }))
+        }
+=== FIND
+        self.readyDisposable.dispose()
+        self.applicationStateDisposable?.dispose()
+    }
+=== REPLACE
+        self.readyDisposable.dispose()
+        self.applicationStateDisposable?.dispose()
+        self.externalStatusDisposable.dispose()
+    }
+
+    private func selectTab(_ index: Int) {
+        if index == self.selectedTabIndex {
+            return
+        }
+        self.selectedTabIndex = index
+
+        let input: OngoingCallVideoCapturer.Input?
+        switch index {
+        case 1:
+            input = .front
+        case 2:
+            input = .back
+        case 3:
+            input = .external
+        default:
+            // Sharing the screen: the phone's camera may stay as it is, but the glasses must not keep filming.
+            input = self.currentInput == .external ? .front : nil
+        }
+
+        self.broadcastPickerView?.isHidden = index != 0
+        if let input, input != self.currentInput {
+            self.currentInput = input
+            if input == .external {
+                self.externalStatus = .connecting("")
+            }
+            // The flip ends by showing the picture, so it is only for tabs that have one right away.
+            self.switchCamera?(input, index == 1 || index == 2)
+        }
+        self.updatePlaceholder()
+    }
+
+    /// Closing the sheet without sharing must not leave the glasses filming.
+    func leaveExternalCamera() {
+        if self.currentInput == .external {
+            self.currentInput = .front
+            self.switchCamera?(.front, false)
+        }
+    }
+
+    private var placeholderText: String {
+        if self.selectedTabIndex == 3 {
+            return self.externalStatus.message ?? ""
+        } else {
+            return self.presentationData.strings.VoiceChat_VideoPreviewShareScreenInfo
+        }
+    }
+
+    private func updatePlaceholder() {
+        let isScreenTab = self.selectedTabIndex == 0
+        let isVisible = isScreenTab || (self.selectedTabIndex == 3 && self.externalStatus.message != nil)
+
+        if isVisible, let (layout, navigationBarHeight) = self.containerLayout {
+            self.containerLayoutUpdated(layout, navigationBarHeight: navigationBarHeight, transition: .immediate)
+        }
+
+        if self.isPlaceholderVisible != isVisible {
+            self.isPlaceholderVisible = isVisible
+            self.cameraNode.updateIsBlurred(isBlurred: isVisible, light: false, animated: true)
+        }
+        let transition = ContainedViewLayoutTransition.animated(duration: 0.3, curve: .easeInOut)
+        transition.updateAlpha(node: self.placeholderTextNode, alpha: isVisible ? 1.0 : 0.0)
+        transition.updateAlpha(node: self.placeholderIconNode, alpha: isScreenTab ? 1.0 : 0.0)
+    }
+=== FIND
+        if self.selectedTabIndex < 2 {
+=== REPLACE
+        if self.selectedTabIndex < self.tabCount - 1 {
+=== FIND
+        |> filter { !$0 }
+        |> take(1)
+        |> deliverOnMainQueue).start(next: { [weak self] _ in
+            guard let strongSelf = self else {
+                return
+            }
+            strongSelf.controller?.dismiss()
+=== REPLACE
+        |> filter { !$0 }
+        |> deliverOnMainQueue).start(next: { [weak self] _ in
+            // Linking the glasses goes through the Meta AI app and comes back here.
+            guard let strongSelf = self, strongSelf.selectedTabIndex != 3 else {
+                return
+            }
+            strongSelf.applicationStateDisposable?.dispose()
+            strongSelf.controller?.dismiss()
+=== FIND
+NSAttributedString(string: presentationData.strings.VoiceChat_VideoPreviewShareScreenInfo, font:
+=== REPLACE
+NSAttributedString(string: self.placeholderText, font:
+=== FIND
+        let placeholderTextSize = self.placeholderTextNode.updateLayout(CGSize(width: previewSize.width - 80.0, height: 100.0))
+=== REPLACE
+        let placeholderTextSize = self.placeholderTextNode.updateLayout(CGSize(width: previewSize.width - 80.0, height: 200.0))
+=== FIND
+        self.placeholderTextNode.maximumNumberOfLines = 3
+=== REPLACE
+        self.placeholderTextNode.maximumNumberOfLines = 8
+=== END

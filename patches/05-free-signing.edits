@@ -1,0 +1,41 @@
+Lets the app run when it is signed with a free Apple account.
+
+Telegram keeps its data in an App Group so that its extensions can read it, and stops with "Error 2" when the group is
+missing. Tools that sign with a free account change the bundle ID, and the group no longer matches. This build has no
+extensions, so nothing needs to be shared: the data goes into the app's own folder.
+
+=== FILE Telegram/BUILD
+=== FIND
+    name = "disableExtensions",
+    build_setting_default = False,
+=== REPLACE
+    name = "disableExtensions",
+    # Each one would use up another of the few App IDs a free account gets.
+    build_setting_default = True,
+=== END
+
+=== FILE submodules/TelegramUI/Sources/AppDelegate.swift
+=== FIND
+        let baseAppBundleId = Bundle.main.bundleIdentifier!
+        let appGroupName = "group.\(baseAppBundleId)"
+
+        let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
+        configuration.sharedContainerIdentifier = appGroupName
+=== REPLACE
+        let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
+=== FIND
+        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
+=== REPLACE
+        // Takes the place of the App Group folder. A folder of its own, because Telegram deletes what it does not know there.
+        let maybeAppGroupUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("AppGroup", isDirectory: true)
+        if let maybeAppGroupUrl {
+            let _ = try? FileManager.default.createDirectory(at: maybeAppGroupUrl, withIntermediateDirectories: true, attributes: nil)
+        }
+=== END
+
+=== FILE submodules/PasscodeCore/Sources/Passcode.swift
+=== FIND
+        query[kSecAttrAccessGroup as String] = try account.hasPrefix("biometric.") ? self.environment.privateAccessGroup() : self.environment.sharedAccessGroup()
+=== REPLACE
+        query[kSecAttrAccessGroup as String] = try self.environment.privateAccessGroup()
+=== END

@@ -1,0 +1,116 @@
+name: Build app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 355
+    env:
+      SOURCE_DIR: /Users/Shared/telegram-ios
+      DISK_CACHE: /Users/Shared/bazel-disk-cache
+    steps:
+      - name: Check the Telegram secrets
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          if ! [[ "$API_ID" =~ ^[0-9]+$ && "$API_HASH" =~ ^[0-9a-f]{32}$ ]]; then
+            echo "::error::Set the secrets TELEGRAM_API_ID (a number) and TELEGRAM_API_HASH (32 characters), both from https://my.telegram.org/apps"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - name: Get the source and apply the patches
+        run: bash scripts/prepare-source.sh "$SOURCE_DIR"
+
+      - name: Select Xcode
+        run: |
+          XCODE_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["xcode"])' "$SOURCE_DIR/versions.json")"
+          sudo xcode-select -s "/Applications/Xcode_$XCODE_VERSION.app/Contents/Developer"
+          xcodebuild -version
+
+      - name: Quick check
+        run: bash scripts/quick-check.sh "$SOURCE_DIR"
+
+      - name: Free disk space
+        run: |
+          SELECTED="$(cd "$(xcode-select -p)/../.." && pwd -P)"
+          for xcode in /Applications/Xcode*.app; do
+            if [ ! -L "$xcode" ] && [ "$(cd "$xcode" && pwd -P)" != "$SELECTED" ]; then
+              sudo rm -rf "$xcode"
+            fi
+          done
+          rm -rf "$HOME/Library/Android"
+          df -h /
+
+      - name: Restore the build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.DISK_CACHE }}
+          key: bazel-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: bazel-
+
+      - name: Build
+        env:
+          API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          mkdir -p "$DISK_CACHE"
+          cd "$SOURCE_DIR"
+
+          # The bundle ID and team belong to the placeholder profiles in Telegram's repository, which is the only thing
+          # they are used for. scripts/package.sh takes both out again.
+          python3 - > "$RUNNER_TEMP/configuration.json" <<'PYTHON'
+          import json
+          import os
+          print(json.dumps({
+              'bundle_id': 'ph.telegra.Telegraph',
+              'api_id': os.environ['API_ID'],
+              'api_hash': os.environ['API_HASH'],
+              'team_id': 'C67CF9S4VU',
+              'is_internal_build': 'false',
+              'is_appstore_build': 'false',
+              'appstore_id': '0',
+              'app_specific_url_scheme': 'tg',
+              'premium_iap_product_id': '',
+              'enable_siri': False,
+              'enable_icloud': False,
+          }))
+          PYTHON
+
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 -u build-system/Make/Make.py \
+            --bazelUserRoot=/private/var/tmp/_bazel_containerhost \
+            --cacheDir="$DISK_CACHE" \
+            build \
+            --configurationPath="$RUNNER_TEMP/configuration.json" \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 \
+            --buildNumber="$((100000 + GITHUB_RUN_NUMBER))"
+
+      # Also after a failure, so that the next attempt goes on from here.
+      - name: Save the build cache
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.DISK_CACHE }}
+          key: bazel-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Package
+        run: bash scripts/package.sh "$SOURCE_DIR/bazel-bin/Telegram/Telegram.ipa" "$RUNNER_TEMP/GlassesCall.ipa"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GlassesCall
+          path: ${{ runner.temp }}/GlassesCall.ipa
+          retention-days: 7
