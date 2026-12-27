@@ -4,7 +4,9 @@
 #
 # Every text to find must occur exactly once. If Telegram's code has changed, this stops before writing anything.
 param(
-    [Parameter(Mandatory = $true)] [string] $Source
+    [Parameter(Mandatory = $true)] [string] $Source,
+    # Defaults to the patches for Telegram, together with the files in overlay/.
+    [string] $Patches
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,7 +28,8 @@ $results = [ordered]@{}
 $problems = New-Object System.Collections.Generic.List[string]
 $editCount = 0
 
-foreach ($patch in Get-ChildItem -LiteralPath (Join-Path $root 'patches') -Filter '*.edits' | Sort-Object Name) {
+$patchFolder = if ($Patches) { $Patches } else { Join-Path $root 'patches' }
+foreach ($patch in Get-ChildItem -LiteralPath $patchFolder -Filter '*.edits' | Sort-Object Name) {
     $file = $null
     $mode = $null
     $find = New-Object System.Collections.Generic.List[string]
@@ -78,13 +81,16 @@ foreach ($patch in Get-ChildItem -LiteralPath (Join-Path $root 'patches') -Filte
 
 if ($problems.Count -gt 0) {
     $problems | ForEach-Object { Write-Host $_ }
-    throw "$($problems.Count) edits do not fit this version of Telegram-iOS. Nothing was changed."
+    throw "$($problems.Count) edits do not fit this version of the source. Nothing was changed."
 }
 
 $encoding = New-Object System.Text.UTF8Encoding($false)
 foreach ($file in $results.Keys) {
     [IO.File]::WriteAllText((Join-Path $sourceRoot $file), $results[$file], $encoding)
 }
-Copy-Item -Path (Join-Path (Join-Path $root 'overlay') '*') -Destination $sourceRoot -Recurse -Force
+Write-Host "Applied $editCount edits to $($results.Count) files."
 
-Write-Host "Applied $editCount edits to $($results.Count) files and copied the glasses module."
+if (-not $Patches) {
+    Copy-Item -Path (Join-Path (Join-Path $root 'overlay') '*') -Destination $sourceRoot -Recurse -Force
+    Write-Host 'Copied the glasses module.'
+}

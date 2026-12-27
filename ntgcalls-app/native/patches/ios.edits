@@ -1,0 +1,81 @@
+The few places in ntgcalls that assume a computer whenever it is not Android.
+
+=== FILE ntgcalls/src/ntgcalls.cpp
+=== FIND
+#ifndef IS_ANDROID
+#include <wrtc/video_factory/ffmpeg/gpu_catalog.hpp>
+#else
+=== REPLACE
+#if defined(IS_IOS)
+// An iPhone has no graphics cards to list.
+#elif !defined(IS_ANDROID)
+#include <wrtc/video_factory/ffmpeg/gpu_catalog.hpp>
+#else
+=== FIND
+#ifndef IS_ANDROID
+        return ffmpeg::GpuCatalog::list();
+=== REPLACE
+#if defined(IS_IOS)
+        return {};
+#elif !defined(IS_ANDROID)
+        return ffmpeg::GpuCatalog::list();
+=== END
+
+=== FILE wrtc/src/video_factory/passthrough/passthrough_video_encoder.cpp
+=== FIND
+#include <wrtc/video_factory/ffmpeg/hardware_frame_buffer.hpp>
+=== REPLACE
+#ifndef IS_IOS
+#include <wrtc/video_factory/ffmpeg/hardware_frame_buffer.hpp>
+#endif
+=== FIND
+#ifndef IS_ANDROID
+        return dynamic_cast<const ffmpeg::HardwareFrameBuffer*>(buffer.get());
+=== REPLACE
+#if !defined(IS_ANDROID) && !defined(IS_IOS)
+        return dynamic_cast<const ffmpeg::HardwareFrameBuffer*>(buffer.get());
+=== FIND
+#ifndef IS_ANDROID
+        const auto* hardware = hardware_buffer(buffer);
+=== REPLACE
+#if !defined(IS_ANDROID) && !defined(IS_IOS)
+        const auto* hardware = hardware_buffer(buffer);
+=== FIND
+#ifndef IS_ANDROID
+        if (const auto* hardware = hardware_buffer(buffer)) {
+=== REPLACE
+#if !defined(IS_ANDROID) && !defined(IS_IOS)
+        if (const auto* hardware = hardware_buffer(buffer)) {
+=== END
+
+=== FILE ntgcalls/include/ntgcalls/utils/hardware_info.hpp
+=== FIND
+#elif IS_MACOS
+=== REPLACE
+#elif defined(IS_MACOS) || defined(IS_IOS)
+=== END
+
+=== FILE ntgcalls/src/utils/hardware_info.cpp
+=== FIND
+#elif IS_MACOS
+#include <sys/resource.h>
+=== REPLACE
+#elif defined(IS_MACOS) || defined(IS_IOS)
+#include <sys/resource.h>
+=== FIND
+#elif IS_MACOS
+        size_t len = sizeof(num_processors_);
+=== REPLACE
+#elif defined(IS_MACOS) || defined(IS_IOS)
+        size_t len = sizeof(num_processors_);
+=== FIND
+#elif IS_MACOS
+        struct rusage usage;
+        getrusage(RUSAGE_SELF, &usage);
+        const clock_t now
+=== REPLACE
+#elif defined(IS_MACOS) || defined(IS_IOS)
+        struct rusage usage;
+        getrusage(RUSAGE_SELF, &usage);
+        const clock_t now
+=== END

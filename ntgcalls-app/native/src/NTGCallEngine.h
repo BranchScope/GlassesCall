@@ -1,0 +1,65 @@
+#import <CoreVideo/CoreVideo.h>
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+typedef NS_ENUM(NSInteger, NTGConnectionState) {
+    NTGConnectionStateConnecting,
+    NTGConnectionStateConnected,
+    NTGConnectionStateFailed,
+    NTGConnectionStateTimeout,
+    NTGConnectionStateClosed,
+};
+
+/// The numbers under which someone else's video arrives, as Telegram lists them.
+__attribute__((visibility("default")))
+@interface NTGSourceGroup : NSObject
+
+@property (nonatomic, readonly) NSString *semantics;
+@property (nonatomic, readonly) NSArray<NSNumber *> *sources;
+
+- (instancetype)initWithSemantics:(NSString *)semantics sources:(NSArray<NSNumber *> *)sources NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+
+@end
+
+/// One Telegram group call, run by ntgcalls. The handlers are called on background threads.
+///
+/// Sound is 48 kHz, one channel, 16 bit, in pieces of 10 ms (960 bytes).
+__attribute__((visibility("default")))
+@interface NTGCallEngine : NSObject
+
+@property (atomic, copy, nullable) void (^connectionHandler)(NTGConnectionState state);
+/// Everyone who is speaking, mixed together.
+@property (atomic, copy, nullable) void (^audioHandler)(NSData *samples);
+/// `source` is what `addIncomingVideo` returned. `rotation` is in degrees, clockwise.
+@property (atomic, copy, nullable) void (^videoHandler)(uint32_t source, CVPixelBufferRef pixelBuffer, NSInteger rotation);
+
+/// Returns what Telegram needs to let us in.
+- (nullable NSString *)createCallAndReturnError:(NSError **)error NS_SWIFT_NAME(createCall());
+/// Like `createCall`, for a call that Telegram has dropped us from.
+- (nullable NSString *)rejoinAndReturnError:(NSError **)error NS_SWIFT_NAME(rejoin());
+/// Takes Telegram's answer.
+- (BOOL)connectWithResponse:(NSString *)response error:(NSError **)error NS_SWIFT_NAME(connect(response:));
+- (void)stop;
+
+- (void)setMuted:(BOOL)muted;
+- (BOOL)setVideoEnabled:(BOOL)enabled
+                  width:(NSInteger)width
+                 height:(NSInteger)height
+        framesPerSecond:(NSInteger)framesPerSecond
+                  error:(NSError **)error NS_SWIFT_NAME(setVideo(enabled:width:height:framesPerSecond:));
+
+- (void)sendAudio:(NSData *)samples;
+/// Takes 420v, 420f and BGRA.
+- (void)sendVideo:(CVPixelBufferRef)pixelBuffer;
+
+/// Returns 0 when it did not work.
+- (uint32_t)addIncomingVideoFromUser:(int64_t)userId
+                            endpoint:(NSString *)endpoint
+                              groups:(NSArray<NTGSourceGroup *> *)groups NS_SWIFT_NAME(addIncomingVideo(user:endpoint:groups:));
+- (void)removeIncomingVideo:(NSString *)endpoint NS_SWIFT_NAME(removeIncomingVideo(endpoint:));
+
+@end
+
+NS_ASSUME_NONNULL_END

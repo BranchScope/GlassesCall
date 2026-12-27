@@ -1,0 +1,49 @@
+name: Build ntgcalls app
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ntgcalls-app/**'
+      - '.github/workflows/glasses-app.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ntgcalls-app
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Look for a finished build of ntgcalls
+        id: finished
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/native-output
+          key: ntgcalls-ios-${{ hashFiles('ntgcalls-app/native/**') }}
+
+      - name: Tools
+        if: steps.finished.outputs.cache-hit != 'true'
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          command -v ninja || brew install ninja
+          cmake --version
+
+      - name: Build ntgcalls for iPhone
+        if: steps.finished.outputs.cache-hit != 'true'
+        run: >
+          bash ntgcalls-app/ci/report.sh "ntgcalls"
+          bash ntgcalls-app/native/build.sh "$RUNNER_TEMP/native-work" "$RUNNER_TEMP/native-output"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: NTGCalls
+          path: ${{ runner.temp }}/native-output
+          retention-days: 3

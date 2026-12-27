@@ -1,0 +1,306 @@
+#import "NTGCallEngine.h"
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <libyuv.h>
+#include <ntgcalls/ntgcalls.hpp>
+#include <rtc_base/time_utils.h>
+
+using ntgcalls::ConnectionInfo;
+using ntgcalls::NTgCalls;
+using ntgcalls::media::AudioDescription;
+using ntgcalls::media::BaseMediaDescription;
+using ntgcalls::media::MediaDescription;
+using ntgcalls::media::StreamManager;
+using ntgcalls::media::VideoDescription;
+
+namespace {
+    // ntgcalls can hold several calls and tells them apart by number. Here there is one.
+    constexpr int64_t kCallId = 1;
+    constexpr uint32_t kSampleRate = 48000;
+    constexpr size_t kSamplesPerPiece = kSampleRate / 100;
+
+    void set_error(NSError** error, const char* message) {
+        if (error) {
+            NSString* text = [NSString stringWithUTF8String:message] ?: @"Unknown error";
+            *error = [NSError errorWithDomain:@"NTGCallEngine" code:1 userInfo:@{NSLocalizedDescriptionKey: text}];
+        }
+    }
+
+    template<typename Body>
+    BOOL attempt(NSError** error, Body body) {
+        try {
+            body();
+            return YES;
+        } catch (const std::exception& exception) {
+            set_error(error, exception.what());
+        } catch (...) {
+            set_error(error, "Unknown error");
+        }
+        return NO;
+    }
+
+    AudioDescription audio_description() {
+        return AudioDescription(BaseMediaDescription::MediaSource::External, kSampleRate, 1, "", true, std::nullopt, BaseMediaDescription::Format::PCM);
+    }
+
+    // A size of 0 means "as it comes".
+    VideoDescription video_description(const int16_t width, const int16_t height, const uint8_t fps) {
+        return VideoDescription(BaseMediaDescription::MediaSource::External, width, height, fps, "", true, BaseMediaDescription::Format::I420);
+    }
+
+    wrtc::models::FrameData frame_data(const uint16_t width, const uint16_t height, const wrtc::models::Codec codec) {
+        return wrtc::models::FrameData(webrtc::TimeMillis(), webrtc::kVideoRotation_0, width, height, codec, true);
+    }
+
+    std::optional<bytes::binary> to_i420(CVPixelBufferRef pixel_buffer, int& width, int& height) {
+        width = static_cast<int>(CVPixelBufferGetWidth(pixel_buffer)) & ~1;
+        height = static_cast<int>(CVPixelBufferGetHeight(pixel_buffer)) & ~1;
+        if (width <= 0 || height <= 0 || CVPixelBufferLockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+            return std::nullopt;
+        }
+        const int half = width / 2;
+        bytes::binary data(static_cast<size_t>(width) * height * 3 / 2);
+        uint8_t* y = data.data();
+        uint8_t* u = y + static_cast<size_t>(width) * height;
+        uint8_t* v = u + static_cast<size_t>(half) * (height / 2);
+
+        int result = -1;
+        switch (CVPixelBufferGetPixelFormatType(pixel_buffer)) {
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+            result = libyuv::NV12ToI420(
+                static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 0)), static_cast<int>(CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 0)),
+                static_cast<const uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 1)), static_cast<int>(CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 1)),
+                y, width, u, half, v, half, width, height
+            );
+            break;
+        case kCVPixelFormatType_32BGRA:
+            result = libyuv::ARGBToI420(
+                static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(pixel_buffer)), static_cast<int>(CVPixelBufferGetBytesPerRow(pixel_buffer)),
+                y, width, u, half, v, half, width, height
+            );
+            break;
+        default:
+            break;
+        }
+        CVPixelBufferUnlockBaseAddress(pixel_buffer, kCVPixelBufferLock_ReadOnly);
+        if (result != 0) {
+            return std::nullopt;
+        }
+        return data;
+    }
+
+    // The caller releases the result.
+    CVPixelBufferRef create_pixel_buffer(const wrtc::models::Frame& frame) {
+        const int width = frame.frame_data.width;
+        const int height = frame.frame_data.height;
+        const int half_width = (width + 1) / 2;
+        const int half_height = (height + 1) / 2;
+        const size_t luminance = static_cast<size_t>(width) * height;
+        const size_t chrominance = static_cast<size_t>(half_width) * half_height;
+        if (width == 0 || height == 0 || frame.data.size() < luminance + 2 * chrominance) {
+            return nullptr;
+        }
+
+        CVPixelBufferRef pixel_buffer = nullptr;
+        NSDictionary* attributes = @{(__bridge NSString*)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+        if (CVPixelBufferCreate(nullptr, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, (__bridge CFDictionaryRef)attributes, &pixel_buffer) != kCVReturnSuccess) {
+            return nullptr;
+        }
+        CVPixelBufferLockBaseAddress(pixel_buffer, 0);
+        const uint8_t* y = frame.data.data();
+        libyuv::I420ToNV12(
+            y, width,
+            y + luminance, half_width,
+            y + luminance + chrominance, half_width,
+            static_cast<uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 0)), static_cast<int>(CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 0)),
+            static_cast<uint8_t*>(CVPixelBufferGetBaseAddressOfPlane(pixel_buffer, 1)), static_cast<int>(CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer, 1)),
+            width, height
+        );
+        CVPixelBufferUnlockBaseAddress(pixel_buffer, 0);
+        return pixel_buffer;
+    }
+
+    NSData* mix(const std::vector<wrtc::models::Frame>& frames) {
+        std::vector<int32_t> sum(kSamplesPerPiece, 0);
+        for (const auto& frame : frames) {
+            const auto* samples = reinterpret_cast<const int16_t*>(frame.data.data());
+            const size_t count = std::min(frame.data.size() / sizeof(int16_t), kSamplesPerPiece);
+            for (size_t i = 0; i < count; i++) {
+                sum[i] += samples[i];
+            }
+        }
+        NSMutableData* result = [NSMutableData dataWithLength:kSamplesPerPiece * sizeof(int16_t)];
+        auto* output = static_cast<int16_t*>(result.mutableBytes);
+        for (size_t i = 0; i < kSamplesPerPiece; i++) {
+            output[i] = static_cast<int16_t>(std::clamp<int32_t>(sum[i], INT16_MIN, INT16_MAX));
+        }
+        return result;
+    }
+
+    NTGConnectionState connection_state(const ConnectionInfo::State state) {
+        switch (state) {
+        case ConnectionInfo::State::Connecting:
+            return NTGConnectionStateConnecting;
+        case ConnectionInfo::State::Connected:
+            return NTGConnectionStateConnected;
+        case ConnectionInfo::State::Failed:
+            return NTGConnectionStateFailed;
+        case ConnectionInfo::State::Timeout:
+            return NTGConnectionStateTimeout;
+        case ConnectionInfo::State::Closed:
+            return NTGConnectionStateClosed;
+        }
+        return NTGConnectionStateFailed;
+    }
+}
+
+@implementation NTGSourceGroup
+
+- (instancetype)initWithSemantics:(NSString *)semantics sources:(NSArray<NSNumber *> *)sources {
+    self = [super init];
+    if (self) {
+        _semantics = [semantics copy];
+        _sources = [sources copy];
+    }
+    return self;
+}
+
+@end
+
+@implementation NTGCallEngine {
+    std::unique_ptr<NTgCalls> _calls;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _calls = std::make_unique<NTgCalls>();
+        __weak NTGCallEngine *weakSelf = self;
+
+        _calls->on_connection_change([weakSelf](int64_t, const ConnectionInfo info) {
+            if (info.kind == ConnectionInfo::Kind::Normal) {
+                if (const auto handler = weakSelf.connectionHandler) {
+                    handler(connection_state(info.state));
+                }
+            }
+        });
+        _calls->on_frames([weakSelf](int64_t, const StreamManager::Mode mode, const StreamManager::Device device, const std::vector<wrtc::models::Frame>& frames) {
+            if (mode != StreamManager::Mode::Playback || frames.empty()) {
+                return;
+            }
+            @autoreleasepool {
+                if (device == StreamManager::Device::Microphone) {
+                    if (const auto handler = weakSelf.audioHandler) {
+                        handler(mix(frames));
+                    }
+                } else if (const auto handler = weakSelf.videoHandler) {
+                    for (const auto& frame : frames) {
+                        if (CVPixelBufferRef pixelBuffer = create_pixel_buffer(frame)) {
+                            handler(static_cast<uint32_t>(frame.ssrc), pixelBuffer, static_cast<NSInteger>(frame.frame_data.rotation));
+                            CVPixelBufferRelease(pixelBuffer);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    return self;
+}
+
+- (nullable NSString *)createCallAndReturnError:(NSError **)error {
+    std::string payload;
+    const BOOL created = attempt(error, [&] {
+        payload = _calls->create_call(kCallId);
+        _calls->set_stream_sources(kCallId, StreamManager::Mode::Capture, MediaDescription(audio_description()));
+        _calls->set_stream_sources(kCallId, StreamManager::Mode::Playback, MediaDescription(audio_description(), std::nullopt, video_description(0, 0, 0), video_description(0, 0, 0)));
+    });
+    return created ? [NSString stringWithUTF8String:payload.c_str()] : nil;
+}
+
+- (nullable NSString *)rejoinAndReturnError:(NSError **)error {
+    std::string payload;
+    const BOOL created = attempt(error, [&] {
+        payload = _calls->rejoin(kCallId);
+    });
+    return created ? [NSString stringWithUTF8String:payload.c_str()] : nil;
+}
+
+- (BOOL)connectWithResponse:(NSString *)response error:(NSError **)error {
+    return attempt(error, [&] {
+        _calls->connect(kCallId, response.UTF8String, false);
+    });
+}
+
+- (void)stop {
+    attempt(nil, [&] {
+        _calls->stop(kCallId);
+    });
+}
+
+- (void)setMuted:(BOOL)muted {
+    attempt(nil, [&] {
+        if (muted) {
+            _calls->mute(kCallId);
+        } else {
+            _calls->unmute(kCallId);
+        }
+    });
+}
+
+- (BOOL)setVideoEnabled:(BOOL)enabled width:(NSInteger)width height:(NSInteger)height framesPerSecond:(NSInteger)framesPerSecond error:(NSError **)error {
+    return attempt(error, [&] {
+        std::optional<VideoDescription> camera;
+        if (enabled) {
+            camera = video_description(static_cast<int16_t>(width), static_cast<int16_t>(height), static_cast<uint8_t>(framesPerSecond));
+        }
+        _calls->set_stream_sources(kCallId, StreamManager::Mode::Capture, MediaDescription(audio_description(), std::nullopt, camera));
+    });
+}
+
+- (void)sendAudio:(NSData *)samples {
+    const auto* start = static_cast<const uint8_t*>(samples.bytes);
+    attempt(nil, [&] {
+        _calls->send_external_frame(kCallId, StreamManager::Device::Microphone, bytes::binary(start, start + samples.length), frame_data(0, 0, wrtc::models::Codec::PCM));
+    });
+}
+
+- (void)sendVideo:(CVPixelBufferRef)pixelBuffer {
+    int width = 0;
+    int height = 0;
+    if (const auto data = to_i420(pixelBuffer, width, height)) {
+        attempt(nil, [&] {
+            _calls->send_external_frame(kCallId, StreamManager::Device::Camera, *data, frame_data(static_cast<uint16_t>(width), static_cast<uint16_t>(height), wrtc::models::Codec::I420));
+        });
+    }
+}
+
+- (uint32_t)addIncomingVideoFromUser:(int64_t)userId endpoint:(NSString *)endpoint groups:(NSArray<NTGSourceGroup *> *)groups {
+    std::vector<wrtc::models::SsrcGroup> sources;
+    for (NTGSourceGroup *group in groups) {
+        wrtc::models::SsrcGroup item;
+        item.semantics = group.semantics.UTF8String;
+        for (NSNumber *source in group.sources) {
+            item.ssrcs.push_back(source.unsignedIntValue);
+        }
+        sources.push_back(std::move(item));
+    }
+    uint32_t source = 0;
+    attempt(nil, [&] {
+        source = _calls->add_incoming_video(kCallId, userId, endpoint.UTF8String, sources);
+    });
+    return source;
+}
+
+- (void)removeIncomingVideo:(NSString *)endpoint {
+    attempt(nil, [&] {
+        _calls->remove_incoming_video(kCallId, endpoint.UTF8String);
+    });
+}
+
+@end
