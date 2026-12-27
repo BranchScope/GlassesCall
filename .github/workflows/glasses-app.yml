@@ -110,7 +110,16 @@ jobs:
           command -v xcodegen || brew install xcodegen
 
       - name: Run ntgcalls and the app in a simulator
+        timeout-minutes: 25
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: bash ntgcalls-app/ci/report.sh "The test" bash ntgcalls-app/ci/simulator-test.sh
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Screenshot
+          path: ${{ runner.temp }}/simulator-test/result
+          if-no-files-found: ignore
+          retention-days: 3

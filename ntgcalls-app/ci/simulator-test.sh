@@ -5,6 +5,11 @@
 # says it is for the simulator is good enough to test with. It never ends up in the app.
 set -euo pipefail
 
+# Ends a command after so many seconds. macOS has no timeout command.
+limit() {
+    perl -e 'alarm shift; exec @ARGV or die' "$@"
+}
+
 cd "$(dirname "$0")/.."
 WORK="${RUNNER_TEMP:-/tmp}/simulator-test"
 rm -rf "$WORK"
@@ -22,14 +27,14 @@ codesign --force --sign - "$FRAMEWORK"
 
 DEVICE="$(xcrun simctl list devices available | grep -E '^ +iPhone' | head -1 | grep -oE '[0-9A-F-]{36}')"
 echo "Simulator $DEVICE"
-xcrun simctl boot "$DEVICE" || true
-xcrun simctl bootstatus "$DEVICE" -b > /dev/null
+limit 60 xcrun simctl boot "$DEVICE" || true
+limit 300 xcrun simctl bootstatus "$DEVICE" -b > /dev/null
 
 echo "== ntgcalls"
 xcrun --sdk iphonesimulator clang -fobjc-arc -target arm64-apple-ios17.2-simulator \
     -F "$WORK/simulator" -framework NTGCalls -framework Foundation -framework CoreVideo \
     -Wl,-rpath,"$WORK/simulator" -o "$WORK/engine-test" ci/engine-test.m
-xcrun simctl spawn "$DEVICE" "$WORK/engine-test" || {
+limit 120 xcrun simctl spawn "$DEVICE" "$WORK/engine-test" || {
     echo "error: the ntgcalls test ended with status $?"
     sleep 5
     find ~/Library/Logs/DiagnosticReports -name 'engine-test*' -exec head -c 6000 {} \;
@@ -45,30 +50,33 @@ xcodebuild build -quiet \
     -clonedSourcePackagesDirPath "${PACKAGES_DIR:-$WORK/packages}" \
     -skipMacroValidation -skipPackagePluginValidation \
     TELEGRAM_API_ID="$TELEGRAM_API_ID" TELEGRAM_API_HASH="$TELEGRAM_API_HASH"
-xcrun simctl install "$DEVICE" "$WORK/build/Build/Products/Debug-iphonesimulator/GlassesCall.app"
-xcrun simctl launch "$DEVICE" com.glassescall.ntg
+limit 120 xcrun simctl install "$DEVICE" "$WORK/build/Build/Products/Debug-iphonesimulator/GlassesCall.app"
+APP_PID="$(limit 60 xcrun simctl launch "$DEVICE" com.glassescall.ntg | awk '{ print $NF }')"
+echo "The app started as process $APP_PID"
 
-# Telegram has to be reached before the app asks for the phone number.
-for _ in 1 2 3 4 5 6 7 8; do
-    sleep 5
-    xcrun simctl io "$DEVICE" screenshot "$WORK/screen.png" > /dev/null 2>&1
-    TEXT="$(swift ci/read-screen.swift "$WORK/screen.png")"
-    if grep -q "Phone number" <<< "$TEXT"; then
+# Telegram has to be reached before the app asks for the phone number. The app writes down what it shows.
+DATA="$(limit 30 xcrun simctl get_app_container "$DEVICE" com.glassescall.ntg data)"
+STEP=""
+for _ in $(seq 1 30); do
+    sleep 2
+    STEP="$(cat "$DATA/Documents/login-step.txt" 2> /dev/null || true)"
+    echo "login step: ${STEP:-none yet}"
+    if [ -n "$STEP" ] && [ "$STEP" != "starting" ]; then
         break
     fi
 done
-echo "On the screen:"
-echo "$TEXT"
-if ! xcrun simctl spawn "$DEVICE" launchctl list | grep -q com.glassescall.ntg; then
+mkdir -p "$WORK/result"
+limit 30 xcrun simctl io "$DEVICE" screenshot "$WORK/result/screen.png" > /dev/null 2>&1 || echo "No screenshot"
+if ! ps -p "$APP_PID" > /dev/null; then
     echo "error: the app is not running any more"
     find ~/Library/Logs/DiagnosticReports -name 'GlassesCall*' -exec head -c 8000 {} \;
     exit 1
 fi
-if ! grep -q "Phone number" <<< "$TEXT"; then
-    echo "error: the app did not get to the login screen"
+if [ "$STEP" != "phoneNumber" ]; then
+    echo "error: the app did not get to the phone number, but to: ${STEP:-nothing}"
     exit 1
 fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    printf '## Tested in the simulator\nThe app starts, reaches Telegram and shows:\n```\n%s\n```\n' "$TEXT" >> "$GITHUB_STEP_SUMMARY"
-    echo "::notice::ntgcalls runs, and the app starts and shows the login screen"
+    printf '## Tested in the simulator\nntgcalls runs. The app starts, reaches Telegram and asks for the phone number.\n' >> "$GITHUB_STEP_SUMMARY"
+    echo "::notice::ntgcalls runs, and the app starts, reaches Telegram and asks for the phone number"
 fi
