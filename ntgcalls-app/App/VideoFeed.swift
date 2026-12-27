@@ -1,73 +1,170 @@
 import AVFoundation
 import SwiftUI
 
-/// Pictures on their way to the screen, from the glasses or from someone in the call.
-final class VideoFeed: @unchecked Sendable {
-    @MainActor fileprivate weak var view: VideoFeedView?
+/// Hands pictures to a queue of its own, one at a time. When they come faster than they can be handled, only the newest
+/// one waits: a late picture is worth nothing in a call.
+final class LatestPictureQueue: @unchecked Sendable {
+    struct Picture {
+        let pixelBuffer: CVPixelBuffer
+        /// In degrees, clockwise.
+        let rotation: Int
+    }
 
-    /// Can be called on any thread. `rotation` is in degrees, clockwise.
+    private let queue: DispatchQueue
+    private let handler: (Picture) -> Void
+    private let lock = NSLock()
+    private var waiting: Picture?
+    private var isBusy = false
+
+    init(label: String, handler: @escaping (Picture) -> Void) {
+        self.queue = DispatchQueue(label: label, qos: .userInitiated)
+        self.handler = handler
+    }
+
+    /// Can be called on any thread and returns at once. Returns false when an older picture had to go.
+    @discardableResult
+    func add(_ picture: Picture) -> Bool {
+        let (isFirst, mustStart) = self.lock.withLock {
+            let isFirst = self.waiting == nil
+            let mustStart = !self.isBusy
+            self.waiting = picture
+            self.isBusy = true
+            return (isFirst, mustStart)
+        }
+        if mustStart {
+            self.queue.async {
+                self.work()
+            }
+        }
+        return isFirst
+    }
+
+    private func work() {
+        while let picture = self.next() {
+            autoreleasepool {
+                self.handler(picture)
+            }
+        }
+    }
+
+    private func next() -> Picture? {
+        return self.lock.withLock {
+            let picture = self.waiting
+            self.waiting = nil
+            self.isBusy = picture != nil
+            return picture
+        }
+    }
+}
+
+/// Pictures on their way to the screen, from the glasses or from someone in the call. They do not pass through the main
+/// thread, so that buttons keep working however many there are.
+final class VideoFeed: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var view: VideoFeedView?
+    private var renderer: AVSampleBufferVideoRenderer?
+    private var rotation = 0
+    private let shownHandler: (() -> Void)?
+    private lazy var queue = LatestPictureQueue(label: "video-feed") { [weak self] picture in
+        self?.render(picture)
+    }
+
+    init(shownHandler: (() -> Void)? = nil) {
+        self.shownHandler = shownHandler
+        _ = self.queue
+    }
+
+    /// Can be called on any thread.
     func show(_ pixelBuffer: CVPixelBuffer, rotation: Int = 0) {
+        self.queue.add(LatestPictureQueue.Picture(pixelBuffer: pixelBuffer, rotation: rotation))
+    }
+
+    @MainActor
+    fileprivate func attach(_ view: VideoFeedView) {
+        let renderer = view.displayLayer.sampleBufferRenderer
+        let rotation = self.lock.withLock {
+            self.view = view
+            self.renderer = renderer
+            return self.rotation
+        }
+        view.rotation = rotation
+    }
+
+    private func render(_ picture: LatestPictureQueue.Picture) {
+        let (renderer, isTurned) = self.lock.withLock {
+            let isTurned = self.rotation != picture.rotation
+            self.rotation = picture.rotation
+            return (self.renderer, isTurned)
+        }
+        if isTurned {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.lock.withLock { self.view }?.rotation = picture.rotation
+                }
+            }
+        }
+        guard let renderer, let sampleBuffer = Self.sampleBuffer(picture.pixelBuffer) else {
+            return
+        }
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+            renderer.flush()
+        }
+        renderer.enqueue(sampleBuffer)
+        self.shownHandler?()
+    }
+
+    private static func sampleBuffer(_ pixelBuffer: CVPixelBuffer) -> CMSampleBuffer? {
         var format: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: pixelBuffer, formatDescriptionOut: &format)
         guard let format else {
-            return
+            return nil
         }
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .zero, decodeTimeStamp: .invalid)
         var sampleBuffer: CMSampleBuffer?
         CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixelBuffer, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sampleBuffer)
         guard let sampleBuffer else {
-            return
+            return nil
         }
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) as? [NSMutableDictionary] {
             attachments.first?[kCMSampleAttachmentKey_DisplayImmediately as NSString] = true
         }
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                self.view?.show(sampleBuffer, rotation: rotation)
-            }
-        }
+        return sampleBuffer
     }
 }
 
 struct VideoFeedSurface: UIViewRepresentable {
     let feed: VideoFeed
-    var fills = false
 
     func makeUIView(context: Context) -> VideoFeedView {
         return VideoFeedView()
     }
 
     func updateUIView(_ view: VideoFeedView, context: Context) {
-        view.displayLayer.videoGravity = self.fills ? .resizeAspectFill : .resizeAspect
-        self.feed.view = view
+        self.feed.attach(view)
     }
 }
 
 final class VideoFeedView: UIView {
     let displayLayer = AVSampleBufferDisplayLayer()
-    private var rotation = 0
+
+    var rotation = 0 {
+        didSet {
+            if self.rotation != oldValue {
+                self.setNeedsLayout()
+            }
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         self.clipsToBounds = true
         self.backgroundColor = .black
+        self.displayLayer.videoGravity = .resizeAspect
         self.layer.addSublayer(self.displayLayer)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    func show(_ sampleBuffer: CMSampleBuffer, rotation: Int) {
-        if self.rotation != rotation {
-            self.rotation = rotation
-            self.setNeedsLayout()
-        }
-        let renderer = self.displayLayer.sampleBufferRenderer
-        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
-            renderer.flush()
-        }
-        renderer.enqueue(sampleBuffer)
     }
 
     override func layoutSubviews() {

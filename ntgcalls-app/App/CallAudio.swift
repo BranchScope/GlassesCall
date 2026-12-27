@@ -3,7 +3,10 @@ import Foundation
 import os
 
 /// The phone's side of the sound: microphone in, the others out. Both directions are 48 kHz, one channel, 16 bit, in
-/// pieces of 10 ms, as ntgcalls wants it. Use it from the main thread.
+/// pieces of 10 ms, as ntgcalls wants it.
+///
+/// Works on a queue of its own: starting the sound can take a second, and connecting the glasses makes iOS change it
+/// several times. The screen must not wait for that.
 final class CallAudio: @unchecked Sendable {
     enum Microphone {
         case phone
@@ -27,22 +30,27 @@ final class CallAudio: @unchecked Sendable {
     static let sampleRate = 48_000.0
     static let bytesPerPiece = 960
 
+    /// One for all calls, so that the end of one cannot switch off the sound of the next.
+    private static let queue = DispatchQueue(label: "call-audio", qos: .userInitiated)
+
     /// Called on an audio thread.
     var captureHandler: ((Data) -> Void)?
-    /// Called on the main thread every second.
+    /// Called every second, on the queue above.
     var statusHandler: ((Status) -> Void)?
-
-    private(set) var microphone: Microphone = .phone
 
     private let playback = SampleQueue(capacity: Int(CallAudio.sampleRate) / 2)
     private let meter = SoundMeter()
+
+    // Used on the queue only.
     private var engine = AVAudioEngine()
     private var observers: [NSObjectProtocol] = []
-    private var watchdog: Timer?
+    private var watchdog: DispatchSourceTimer?
     private var status = Status()
-
+    private var microphone: Microphone = .phone
     private var isRunning = false
     private var isInterrupted = false
+    private var isRestartPlanned = false
+    private var lastStart = 0.0
     private var wantsEchoRemoval = true
     private var piecesAtLastCheck = 0
     private var piecesAtStart = 0
@@ -52,24 +60,30 @@ final class CallAudio: @unchecked Sendable {
     // MARK: - Start and stop
 
     func start() {
-        self.isRunning = true
-        self.observe()
-        self.restart("start")
-        let watchdog = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            self?.check()
+        Self.queue.async {
+            self.isRunning = true
+            self.observe()
+            self.restart("the call begins")
+            let watchdog = DispatchSource.makeTimerSource(queue: Self.queue)
+            watchdog.schedule(deadline: .now() + 1, repeating: 1)
+            watchdog.setEventHandler { [weak self] in
+                self?.check()
+            }
+            watchdog.resume()
+            self.watchdog = watchdog
         }
-        RunLoop.main.add(watchdog, forMode: .common)
-        self.watchdog = watchdog
     }
 
     func stop() {
-        self.isRunning = false
-        self.watchdog?.invalidate()
-        self.watchdog = nil
-        self.observers.forEach(NotificationCenter.default.removeObserver)
-        self.observers = []
-        self.stopEngine()
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        Self.queue.async {
+            self.isRunning = false
+            self.watchdog?.cancel()
+            self.watchdog = nil
+            self.observers.forEach(NotificationCenter.default.removeObserver)
+            self.observers = []
+            self.stopEngine()
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     func play(_ samples: Data) {
@@ -77,52 +91,70 @@ final class CallAudio: @unchecked Sendable {
     }
 
     func use(_ microphone: Microphone) {
-        self.microphone = microphone
-        self.wantsEchoRemoval = true
-        self.attempts = 0
-        self.restart("the microphone was changed")
+        Self.queue.async {
+            self.microphone = microphone
+            self.wantsEchoRemoval = true
+            self.attempts = 0
+            self.restart("another microphone was chosen")
+        }
     }
 
     // MARK: - Keeping it going
 
     private func observe() {
-        let center = NotificationCenter.default
         self.observers = [
             // Comes when the sound hardware changes. Usually the engine has stopped then, but starting it can bring this up
             // as well, so it is started again only if it really stands still.
-            center.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] notification in
-                guard let self, notification.object as? AVAudioEngine === self.engine else {
-                    return
-                }
-                CallLog.shared.write("audio: configuration changed, engine running: \(self.engine.isRunning)")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                    if let self, self.isRunning, !self.isInterrupted, !self.engine.isRunning {
-                        self.restart("the sound hardware changed")
-                    }
+            self.on(.AVAudioEngineConfigurationChange) { audio, notification in
+                if notification.object as? AVAudioEngine === audio.engine {
+                    audio.planRestart()
                 }
             },
-            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { notification in
-                let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
-                CallLog.shared.write("audio: route changed (reason \(reason)) to \(CallAudio.describeRoute())")
+            self.on(AVAudioSession.routeChangeNotification) { _, _ in
+                CallLog.shared.write(.sound, "iOS now uses \(CallAudio.describeRoute()).")
             },
-            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
-                guard let self else {
-                    return
-                }
+            self.on(AVAudioSession.interruptionNotification) { audio, notification in
                 let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                self.isInterrupted = type == AVAudioSession.InterruptionType.began.rawValue
-                CallLog.shared.write("audio: interruption \(self.isInterrupted ? "began" : "ended")")
-                if !self.isInterrupted, self.isRunning {
-                    self.attempts = 0
-                    self.restart("the interruption is over")
+                audio.isInterrupted = type == AVAudioSession.InterruptionType.began.rawValue
+                if audio.isInterrupted {
+                    CallLog.shared.write(.sound, "Something else took over the sound, for example a phone call.", level: .warning)
+                } else {
+                    audio.attempts = 0
+                    audio.restart("the interruption is over")
                 }
             },
-            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
-                if let self, self.isRunning {
-                    self.restart("iOS reset its sound system")
-                }
+            self.on(AVAudioSession.mediaServicesWereResetNotification) { audio, _ in
+                audio.restart("iOS reset its sound system")
             },
         ]
+    }
+
+    private func on(_ name: Notification.Name, _ body: @escaping (CallAudio, Notification) -> Void) -> NSObjectProtocol {
+        return NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] notification in
+            Self.queue.async {
+                if let self, self.isRunning {
+                    body(self, notification)
+                }
+            }
+        }
+    }
+
+    /// Changes come in bursts, above all when the glasses connect. One start after the last of them is enough.
+    private func planRestart() {
+        guard !self.isRestartPlanned else {
+            return
+        }
+        self.isRestartPlanned = true
+        let sinceLastStart = ProcessInfo.processInfo.systemUptime - self.lastStart
+        Self.queue.asyncAfter(deadline: .now() + max(0.7, 2.5 - sinceLastStart)) { [weak self] in
+            guard let self else {
+                return
+            }
+            self.isRestartPlanned = false
+            if self.isRunning, !self.isInterrupted, !self.engine.isRunning {
+                self.restart("the sound hardware changed")
+            }
+        }
     }
 
     /// iOS does not always say when the microphone has gone quiet, so look.
@@ -131,14 +163,15 @@ final class CallAudio: @unchecked Sendable {
         self.secondsWithoutSound = reading.pieces == self.piecesAtLastCheck ? self.secondsWithoutSound + 1 : 0
         self.piecesAtLastCheck = reading.pieces
 
-        if !self.isInterrupted {
-            if self.secondsWithoutSound >= 3 {
+        if !self.isInterrupted, !self.isRestartPlanned {
+            if self.secondsWithoutSound >= 4 {
                 if self.attempts < 6 {
                     self.attempts += 1
                     self.wantsEchoRemoval.toggle()
                     self.restart("the microphone delivers nothing")
-                } else {
+                } else if self.status.problem == nil {
                     self.status.problem = "The microphone delivers no sound."
+                    CallLog.shared.write(.sound, "The microphone delivers no sound, also after \(self.attempts) new starts.", level: .error)
                 }
             } else if self.wantsEchoRemoval, !reading.hasHeardAnything, reading.pieces - self.piecesAtStart > 500 {
                 self.wantsEchoRemoval = false
@@ -153,21 +186,23 @@ final class CallAudio: @unchecked Sendable {
     }
 
     private func restart(_ reason: String) {
-        CallLog.shared.write("audio: starting because: \(reason); microphone \(self.microphone), echo removal wanted \(self.wantsEchoRemoval)")
         self.stopEngine()
         self.secondsWithoutSound = 0
         self.status.restarts += 1
         self.meter.forgetSound()
         self.piecesAtStart = self.meter.read().pieces
+        let start = ProcessInfo.processInfo.systemUptime
         do {
             try self.configureSession()
             try self.startEngine()
             self.status.problem = nil
-            CallLog.shared.write("audio: running, \(self.status.sampleRate) Hz, echo removal \(self.status.removesEcho), \(Self.describeRoute())")
+            let seconds = ProcessInfo.processInfo.systemUptime - start
+            CallLog.shared.write(.sound, "Sound started because \(reason): \(Self.describeRoute()), \(self.status.sampleRate) Hz, echo removal \(self.status.removesEcho ? "on" : "off"). " + String(format: "It took %.2f seconds.", seconds))
         } catch {
             self.status.problem = error.localizedDescription
-            CallLog.shared.write("audio: could not start: \(error)")
+            CallLog.shared.write(.sound, "Sound could not be started (\(reason)): \(error.localizedDescription) [\((error as NSError).domain) \((error as NSError).code)]", level: .error)
         }
+        self.lastStart = ProcessInfo.processInfo.systemUptime
         self.updateRoute()
         self.statusHandler?(self.status)
     }
@@ -182,9 +217,8 @@ final class CallAudio: @unchecked Sendable {
         let route = AVAudioSession.sharedInstance().currentRoute
         let inputs = route.inputs.map(\.portType.rawValue).joined(separator: "+")
         let outputs = route.outputs.map(\.portType.rawValue).joined(separator: "+")
-        return "in \(inputs.isEmpty ? "none" : inputs), out \(outputs.isEmpty ? "none" : outputs)"
+        return "microphone \(inputs.isEmpty ? "none" : inputs), loudspeaker \(outputs.isEmpty ? "none" : outputs)"
     }
-
     // MARK: - Sound session and engine
 
     private func configureSession() throws {

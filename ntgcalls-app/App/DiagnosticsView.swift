@@ -17,11 +17,6 @@ struct DiagnosticsView: View {
                             }
                         }
                     }
-                    Section {
-                        ShareLink("Share the log", item: self.report)
-                    } footer: {
-                        Text("The log has no names, messages or keys. It stays on this phone unless you share it.")
-                    }
                 }
             }
             .navigationTitle("Diagnostics")
@@ -54,6 +49,7 @@ struct DiagnosticsView: View {
     private var blocks: [Block] {
         let audio = self.session.audioStatus
         let traffic = self.session.traffic.read()
+        let video = self.session.videoStatistics.read()
         let me = self.session.participants.values.first(where: { $0.isMe })
         return [
             Block(title: "1. Microphone", rows: [
@@ -74,6 +70,15 @@ struct DiagnosticsView: View {
                 Row("Pictures sent", "\(traffic.pictures)"),
                 Row("Muted here", self.session.isMuted ? "yes" : "no"),
             ]),
+            Block(title: "Video from the glasses", rows: [
+                Row("Size", video.size),
+                Row("Pictures a second", String(format: "%.1f", video.arrived)),
+                Row("Longest pause", "\(video.longestGap) ms"),
+                Row("Shown a second", String(format: "%.1f", video.shown)),
+                Row("Sent a second", String(format: "%.1f", video.sent)),
+                Row("Skipped a second", String(format: "%.1f", video.skipped)),
+                Row("Processor", "\(video.processor) %"),
+            ]),
             Block(title: "3. Telegram", rows: [
                 Row("In the list", me == nil ? "no" : "yes"),
                 Row("Muted", me.map { $0.isMuted ? "yes" : "no" } ?? "unknown"),
@@ -81,13 +86,5 @@ struct DiagnosticsView: View {
                 Row("Sound source matches", me.map { $0.audioSource == self.session.audioSource ? "yes" : "no" } ?? "unknown"),
             ]),
         ]
-    }
-
-    private var report: String {
-        let summary = self.blocks.map { block in
-            ([block.title] + block.rows.map { "  \($0.id): \($0.value)" }).joined(separator: "\n")
-        }.joined(separator: "\n")
-        let version = ProcessInfo.processInfo.operatingSystemVersionString
-        return "Glasses Call, iOS \(version)\n\(summary)\n\n\(CallLog.shared.text)"
     }
 }

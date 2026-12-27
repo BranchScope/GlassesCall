@@ -25,18 +25,23 @@ A small iPhone app that joins Telegram group video chats with your Ray-Ban Meta 
 
 The others see your video once the picture from the glasses arrives.
 
-The call uses the iPhone's microphone and loudspeaker. The phone button switches to the glasses or a headset; sound and video then share the Bluetooth connection.
+The call uses the iPhone's microphone and loudspeaker. The settings button switches to the glasses or a headset; sound and video then share the Bluetooth connection. There you also choose between sharper and smoother video.
 
 ## When something does not work
 
-In a call, press the stethoscope at the top right. It follows the sound from the microphone through ntgcalls to Telegram, so you can see where it stops. **Share the log** gives the details; it has no names, messages or keys.
+In a call, there are two buttons at the top right:
+
+- **Log** says in plain words what happened, newest first, and saves or sends it as a text file. It is also on the list of video chats. When the app got stuck and you had to close it, look under **Earlier logs**.
+- The **stethoscope** shows live numbers: the sound from the microphone through ntgcalls to Telegram, and how many pictures a second come from the glasses.
+
+The logs are also in the Files app under **On My iPhone > Glasses Call > Logs**. They have no names, messages or keys.
 
 ## Limits
 
 - Group video chats only. One-to-one calls and starting a video chat are not there yet.
 - You cannot be in the same video chat with the Telegram app at the same time with the same account.
 - Live streams, and chats so large that you may only listen, do not work.
-- Video from the glasses comes over Bluetooth, at up to 504 x 896 and 24 frames per second.
+- Video from the glasses comes over Bluetooth, at up to 504 x 896 (sharper) or 360 x 640 (smoother) and 24 frames per second.
 
 ## How it works
 

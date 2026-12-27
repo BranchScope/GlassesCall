@@ -45,6 +45,9 @@ targets:
         TelegramApiId: ""
         TelegramApiHash: ""
         LSRequiresIPhoneOS: true
+        # Shows the folder with the logs in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

@@ -5,6 +5,7 @@ struct CallView: View {
     let close: () -> Void
 
     @State private var isShowingDiagnostics = false
+    @State private var isShowingLog = false
 
     var body: some View {
         @Bindable var session = self.session
@@ -34,6 +35,9 @@ struct CallView: View {
         }
         .sheet(isPresented: self.$isShowingDiagnostics) {
             DiagnosticsView(session: session)
+        }
+        .sheet(isPresented: self.$isShowingLog) {
+            LogView()
         }
         .alert("Call ended", isPresented: .constant(self.endReason != nil)) {
             Button("OK", action: self.close)
@@ -82,25 +86,35 @@ struct CallView: View {
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 44)
+        .padding(.horizontal, 92)
         .overlay(alignment: .topTrailing) {
-            Button {
-                self.isShowingDiagnostics = true
-            } label: {
-                Image(systemName: "stethoscope")
-                    .font(.title3)
-                    .frame(width: 44, height: 44)
-                    .foregroundStyle(.white)
+            HStack(spacing: 0) {
+                self.headerButton("list.bullet.rectangle", label: "Log") {
+                    self.isShowingLog = true
+                }
+                self.headerButton("stethoscope", label: "Diagnostics") {
+                    self.isShowingDiagnostics = true
+                }
             }
-            .accessibilityLabel("Diagnostics")
         }
+    }
+
+    private func headerButton(_ image: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: image)
+                .font(.title3)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .foregroundStyle(.white)
+        }
+        .accessibilityLabel(label)
     }
 
     private var warning: String? {
         if self.session.isMutedByAdmin {
             return "An admin has muted you."
         }
-        return self.session.audioStatus.problem.map { "Microphone: \($0)" }
+        return self.session.audioProblem.map { "Microphone: \($0)" }
     }
 
     private var pictures: some View {
@@ -204,7 +218,7 @@ struct CallView: View {
             self.control("eyeglasses", label: self.session.isCameraOn ? "Stop glasses" : "Use glasses", isOn: self.session.isCameraOn) {
                 await self.session.toggleCamera()
             }
-            self.microphoneMenu
+            self.settingsMenu
             Button {
                 Task {
                     await self.session.leave()
@@ -220,25 +234,31 @@ struct CallView: View {
         }
     }
 
-    private var microphoneMenu: some View {
+    private var settingsMenu: some View {
         Menu {
             Picker("Microphone and sound", selection: Binding(get: { self.session.microphone }, set: { microphone in
                 Task {
                     await self.session.use(microphone)
                 }
             })) {
-                Label("iPhone", systemImage: "iphone").tag(CallAudio.Microphone.phone)
-                Label("Glasses or headset", systemImage: "headphones").tag(CallAudio.Microphone.bluetooth)
+                Label("iPhone sound", systemImage: "iphone").tag(CallAudio.Microphone.phone)
+                Label("Glasses or headset sound", systemImage: "headphones").tag(CallAudio.Microphone.bluetooth)
+            }
+            Picker("Video from the glasses", selection: Binding(get: { self.session.glasses.quality }, set: { quality in
+                self.session.use(quality)
+            })) {
+                Label("Sharper video", systemImage: "sparkles").tag(GlassesCamera.Quality.sharp)
+                Label("Smoother video", systemImage: "hare").tag(GlassesCamera.Quality.smooth)
             }
         } label: {
-            Image(systemName: self.session.microphone == .phone ? "iphone" : "headphones")
+            Image(systemName: "slider.horizontal.3")
                 .font(.title2)
                 .frame(width: 56, height: 56)
                 .background(Color.white.opacity(0.12), in: Circle())
                 .foregroundStyle(.white)
         }
         .disabled(self.session.phase != .connected)
-        .accessibilityLabel("Choose the microphone")
+        .accessibilityLabel("Sound and video settings")
     }
 
     private func control(_ image: String, label: String, isOn: Bool, action: @escaping () async -> Void) -> some View {

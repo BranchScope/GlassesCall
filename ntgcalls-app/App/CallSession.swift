@@ -36,7 +36,8 @@ final class CallSession: Identifiable {
     /// Telegram does not let us speak until an admin allows it.
     private(set) var isMutedByAdmin = false
     private(set) var microphone: CallAudio.Microphone = .phone
-    private(set) var audioStatus = CallAudio.Status()
+    /// Set only when it changes, so that the screen is not drawn again every second.
+    private(set) var audioProblem: String?
     /// The glasses are wanted. Whether pictures are arriving is in `glasses.state`.
     private(set) var isCameraOn = false
     private(set) var participants: [Int64: Participant] = [:]
@@ -44,14 +45,22 @@ final class CallSession: Identifiable {
     private(set) var pictures: [RemotePicture] = []
     var problem: String?
 
-    @ObservationIgnored let glassesFeed = VideoFeed()
+    @ObservationIgnored let glassesFeed: VideoFeed
     @ObservationIgnored let traffic = Traffic()
+    @ObservationIgnored let videoStatistics = VideoStatistics()
+    @ObservationIgnored private(set) var audioStatus = CallAudio.Status()
     @ObservationIgnored private(set) var audioSource = 0
 
     @ObservationIgnored private let telegram: TelegramService
     @ObservationIgnored private let engine = NTGCallEngine()
+    /// ntgcalls waits for its own threads when something changes, sometimes for long. So it is never called from the main
+    /// thread, and always in this order.
+    @ObservationIgnored private let engineQueue = DispatchQueue(label: "call-engine", qos: .userInitiated)
     @ObservationIgnored private let audio = CallAudio()
     @ObservationIgnored private let feeds = FeedTable()
+    @ObservationIgnored private let videoGate = VideoGate()
+    /// Videos of the others that ntgcalls knows about, or is just being told about.
+    @ObservationIgnored private var endpoints: Set<String> = []
     @ObservationIgnored private var connectionState: NTGConnectionState = .connecting
     @ObservationIgnored private var isSendingVideo = false
     @ObservationIgnored private var isRejoining = false
@@ -64,11 +73,19 @@ final class CallSession: Identifiable {
         let engine = self.engine
         let audio = self.audio
         let feeds = self.feeds
-        let glassesFeed = self.glassesFeed
         let traffic = self.traffic
+        let videoGate = self.videoGate
+        let videoStatistics = self.videoStatistics
+        let glassesFeed = VideoFeed(shownHandler: {
+            videoStatistics.countShown()
+        })
+        self.glassesFeed = glassesFeed
 
         NTGCallEngine.setLogHandler { line in
-            CallLog.shared.write("ntgcalls: \(line)")
+            // ntgcalls' own files end in .cpp. Of WebRTC, only warnings and errors get here.
+            let words = ["fail", "error", "unable", "invalid", "timeout"]
+            let isTrouble = !line.contains(".cpp:") || words.contains { line.localizedCaseInsensitiveContains($0) }
+            CallLog.shared.write(.technical, line, level: isTrouble ? .warning : .info)
         }
         engine.audioHandler = { samples in
             traffic.countReceived()
@@ -91,14 +108,30 @@ final class CallSession: Identifiable {
             }
         }
         audio.statusHandler = { [weak self] status in
-            MainActor.assumeIsolated {
-                self?.audioStatus = status
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    return
+                }
+                self.audioStatus = status
+                if self.audioProblem != status.problem {
+                    self.audioProblem = status.problem
+                }
             }
         }
-        glasses.frameHandler = { pixelBuffer in
-            glassesFeed.show(pixelBuffer)
-            engine.sendVideo(pixelBuffer)
+
+        let sender = LatestPictureQueue(label: "glasses-to-call") { picture in
+            let start = ProcessInfo.processInfo.systemUptime
+            engine.sendVideo(picture.pixelBuffer)
+            videoStatistics.countSent(seconds: ProcessInfo.processInfo.systemUptime - start)
             traffic.countPicture()
+        }
+        // Has to return quickly: the glasses' software may wait for it before it delivers the next picture.
+        glasses.frameHandler = { pixelBuffer in
+            videoStatistics.countArrival(pixelBuffer)
+            glassesFeed.show(pixelBuffer)
+            if videoGate.isOpen, !sender.add(LatestPictureQueue.Picture(pixelBuffer: pixelBuffer, rotation: 0)) {
+                videoStatistics.countSkipped()
+            }
         }
         telegram.callHandler = { [weak self] id, state in
             if id == call.groupCallId {
@@ -116,6 +149,7 @@ final class CallSession: Identifiable {
 
     func join() async {
         do {
+            CallLog.shared.write(.call, "Joining a video chat.")
             guard await AVAudioApplication.requestRecordPermission() else {
                 throw CallError(errorDescription: "Allow the microphone in Settings > Privacy & Security > Microphone to join calls.")
             }
@@ -127,7 +161,11 @@ final class CallSession: Identifiable {
                 throw CallError(errorDescription: "This is a live stream. Only its host can send video.")
             }
 
-            try await self.connect(payload: self.engine.createCall())
+            let payload = try await self.onEngine { try $0.createCall() }
+            try await self.connect(payload: payload)
+            guard !self.hasEnded else {
+                return
+            }
             self.audio.start()
             UIApplication.shared.isIdleTimerDisabled = true
 
@@ -138,6 +176,7 @@ final class CallSession: Identifiable {
                 return
             }
             self.phase = .connected
+            CallLog.shared.write(.call, "Connected to the video chat.")
             await self.telegram.loadParticipants(self.call.groupCallId)
         } catch {
             await self.end(error.localizedDescription)
@@ -148,7 +187,26 @@ final class CallSession: Identifiable {
         await self.end(nil)
     }
 
+    private var hasEnded: Bool {
+        if case .ended = self.phase {
+            return true
+        }
+        return false
+    }
+
+    private func onEngine<Value>(_ body: @escaping (NTGCallEngine) throws -> Value) async throws -> Value {
+        let engine = self.engine
+        return try await withCheckedThrowingContinuation { continuation in
+            self.engineQueue.async {
+                continuation.resume(with: Result { try body(engine) })
+            }
+        }
+    }
+
     private func connect(payload: String) async throws {
+        guard !self.hasEnded else {
+            return
+        }
         self.connectionState = .connecting
         guard
             let json = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
@@ -158,14 +216,22 @@ final class CallSession: Identifiable {
         }
         self.audioSource = audioSource
         let response = try await self.telegram.join(self.call.groupCallId, payload: payload, audioSource: audioSource, isMuted: self.isMuted, isVideoEnabled: self.isSendingVideo)
+        guard !self.hasEnded else {
+            // We left while Telegram was still letting us in.
+            await self.telegram.leave(self.call.groupCallId)
+            return
+        }
         if let answer = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any], answer["stream"] != nil {
             throw CallError(errorDescription: "This video chat is so large that you can only listen. Ask an admin to let you speak.")
         }
-        try self.engine.connect(response: response)
+        try await self.onEngine { try $0.connect(response: response) }
     }
 
     private func waitForConnection() async throws -> Bool {
         for _ in 0 ..< 150 {
+            if self.hasEnded {
+                return false
+            }
             switch self.connectionState {
             case .connected:
                 return true
@@ -179,23 +245,21 @@ final class CallSession: Identifiable {
     }
 
     private func end(_ reason: String?) async {
-        if case .ended = self.phase {
+        guard !self.hasEnded else {
             return
         }
+        CallLog.shared.write(.call, reason.map { "The call ended: \($0)" } ?? "You left the call.", level: reason == nil ? .info : .warning)
         self.phase = .ended(reason)
         self.isCameraOn = false
+        self.videoGate.isOpen = false
+        self.videoStatistics.stop()
         self.glasses.stop()
         self.glasses.frameHandler = nil
         self.telegram.callHandler = nil
         self.telegram.participantHandler = nil
         self.audio.stop()
         UIApplication.shared.isIdleTimerDisabled = false
-
-        // Waits for ntgcalls' own threads, so not on this one.
-        let engine = self.engine
-        await Task.detached {
-            engine.stop()
-        }.value
+        try? await self.onEngine { $0.stop() }
         await self.telegram.leave(self.call.groupCallId)
     }
 
@@ -213,7 +277,7 @@ final class CallSession: Identifiable {
         let isMuted = !self.isMuted
         do {
             try await self.telegram.setMuted(self.call.groupCallId, participantId: me.id, isMuted)
-            self.engine.setMuted(isMuted)
+            try await self.onEngine { $0.setMuted(isMuted) }
             self.isMuted = isMuted
         } catch {
             self.problem = error.localizedDescription
@@ -233,48 +297,85 @@ final class CallSession: Identifiable {
         }
     }
 
-    func toggleCamera() async {
+    func use(_ quality: GlassesCamera.Quality) {
+        self.glasses.quality = quality
+        CallLog.shared.write(.glasses, "You chose the \(quality.rawValue) video.")
         if self.isCameraOn {
-            self.isCameraOn = false
-            self.glasses.stop()
-            await self.setSendingVideo(false)
-        } else {
-            self.isCameraOn = true
             self.glasses.start()
         }
     }
 
-    /// The others see our video only while there are pictures, not while the glasses are still connecting.
+    func toggleCamera() async {
+        if self.isCameraOn {
+            CallLog.shared.write(.glasses, "You turned the glasses off.")
+            self.isCameraOn = false
+            self.glasses.stop()
+            self.videoStatistics.stop()
+            await self.setSendingVideo(false)
+        } else {
+            CallLog.shared.write(.glasses, "You turned the glasses on.")
+            self.isCameraOn = true
+            self.videoStatistics.start()
+            self.glasses.start()
+        }
+    }
+
+    /// The others see our video from the first picture on. Short gaps do not switch it off: every switch makes ntgcalls and
+    /// Telegram set up the video again.
     func glassesStateChanged() async {
-        await self.setSendingVideo(self.isCameraOn && self.glasses.state == .streaming)
+        switch self.glasses.state {
+        case .streaming:
+            await self.setSendingVideo(self.isCameraOn)
+        case .failed, .off:
+            await self.setSendingVideo(false)
+        case .connecting, .paused:
+            break
+        }
     }
 
     private func setSendingVideo(_ isEnabled: Bool) async {
-        guard self.phase == .connected, self.isSendingVideo != isEnabled else {
+        guard self.phase == .connected || self.phase == .reconnecting, self.isSendingVideo != isEnabled else {
             return
         }
         self.isSendingVideo = isEnabled
+        self.videoGate.isOpen = false
         do {
-            try self.engine.setVideo(enabled: isEnabled, width: GlassesCamera.width, height: GlassesCamera.height, framesPerSecond: GlassesCamera.framesPerSecond)
+            let size = GlassesCamera.Quality.sharp.size
+            try await self.onEngine {
+                try $0.setVideo(enabled: isEnabled, width: size.width, height: size.height, framesPerSecond: GlassesCamera.framesPerSecond)
+            }
+            // Pressed again in the meantime?
+            guard self.isSendingVideo == isEnabled else {
+                return
+            }
+            self.videoGate.isOpen = isEnabled
             try await self.telegram.setVideoEnabled(self.call.groupCallId, isEnabled)
+            CallLog.shared.write(.video, isEnabled ? "The others can see your glasses' video now." : "Your video is off for the others.")
         } catch {
             self.isSendingVideo = false
-            self.problem = "The video could not be sent: \(error.localizedDescription)"
+            self.videoGate.isOpen = false
+            if !self.hasEnded {
+                CallLog.shared.write(.video, "The video could not be sent: \(error.localizedDescription)", level: .error)
+                self.problem = "The video could not be sent: \(error.localizedDescription)"
+            }
         }
     }
 
     // MARK: - News from the call
 
     private func handle(_ state: NTGConnectionState) {
-        CallLog.shared.write("call: connection state \(state.rawValue)")
         self.connectionState = state
         guard self.phase == .connected || self.phase == .reconnecting, !self.isRejoining else {
             return
         }
         switch state {
         case .connecting:
+            CallLog.shared.write(.call, "The connection to the call was interrupted. Reconnecting.", level: .warning)
             self.phase = .reconnecting
         case .connected:
+            if self.phase == .reconnecting {
+                CallLog.shared.write(.call, "The connection to the call is back.")
+            }
             self.phase = .connected
         default:
             Task {
@@ -297,19 +398,21 @@ final class CallSession: Identifiable {
 
     /// Telegram drops people who were out of reach for a while.
     private func rejoin() async {
+        CallLog.shared.write(.call, "Telegram dropped you from the call. Joining again.", level: .warning)
         self.isRejoining = true
         self.phase = .reconnecting
         defer {
             self.isRejoining = false
         }
         do {
-            try await self.connect(payload: self.engine.rejoin())
+            let payload = try await self.onEngine { try $0.rejoin() }
+            try await self.connect(payload: payload)
             guard try await self.waitForConnection() else {
                 throw CallError(errorDescription: "The connection to the call was lost.")
             }
             self.phase = .connected
             let participants = Array(self.participants.values)
-            self.removePictures { _ in true }
+            self.removePictures(Array(self.endpoints))
             participants.forEach(self.updatePictures)
         } catch {
             await self.end(error.localizedDescription)
@@ -317,14 +420,23 @@ final class CallSession: Identifiable {
     }
 
     private func handle(_ participant: Participant) {
+        let previous = self.participants[participant.id]
         if participant.hasLeft {
             self.participants[participant.id] = nil
-            self.removePictures { $0.participantId == participant.id }
+            self.removePictures([previous?.camera, previous?.screen].compactMap { $0?.endpoint })
+            return
+        }
+        guard previous != participant else {
             return
         }
         self.participants[participant.id] = participant
         if participant.isMe {
-            self.follow(participant)
+            self.follow(participant, previous: previous)
+        } else {
+            self.removePictures([previous?.camera, previous?.screen].compactMap { $0?.endpoint }.filter {
+                $0 != participant.camera?.endpoint && $0 != participant.screen?.endpoint
+            })
+            self.updatePictures(participant)
         }
         if self.names[participant.id] == nil {
             self.names[participant.id] = ""
@@ -332,16 +444,25 @@ final class CallSession: Identifiable {
                 self.names[participant.id] = await self.telegram.name(of: participant.id)
             }
         }
-        self.updatePictures(participant)
     }
 
     /// Telegram has the last word on whether we are muted.
-    private func follow(_ me: Participant) {
-        CallLog.shared.write("telegram: muted \(me.isMuted), may unmute \(me.canUnmuteSelf), sound source matches \(me.audioSource == self.audioSource)")
+    private func follow(_ me: Participant, previous: Participant?) {
+        if previous?.isMuted != me.isMuted || previous?.canUnmuteSelf != me.canUnmuteSelf || previous?.audioSource != me.audioSource {
+            let state = !me.isMuted ? "may speak" : (me.canUnmuteSelf ? "are muted" : "were muted by an admin")
+            CallLog.shared.write(.telegram, "You \(state).", level: me.isMuted && !me.canUnmuteSelf ? .warning : .info)
+            if me.audioSource != self.audioSource {
+                CallLog.shared.write(.telegram, "Telegram expects your sound under another number than ntgcalls sends it.", level: .warning)
+            }
+        }
         self.isMutedByAdmin = me.isMuted && !me.canUnmuteSelf
         if self.isMuted != me.isMuted {
-            self.isMuted = me.isMuted
-            self.engine.setMuted(me.isMuted)
+            let isMuted = me.isMuted
+            self.isMuted = isMuted
+            let engine = self.engine
+            self.engineQueue.async {
+                engine.setMuted(isMuted)
+            }
         }
     }
 
@@ -349,29 +470,54 @@ final class CallSession: Identifiable {
         guard !participant.isMe else {
             return
         }
-        let videos = [(participant.camera, false), (participant.screen, true)]
-        let endpoints = Set(videos.compactMap { $0.0?.endpoint })
-        self.removePictures { $0.participantId == participant.id && !endpoints.contains($0.id) }
-
-        for case let (video?, isScreen) in videos where !self.pictures.contains(where: { $0.id == video.endpoint }) {
+        for case let (video?, isScreen) in [(participant.camera, false), (participant.screen, true)] where !self.endpoints.contains(video.endpoint) {
+            self.endpoints.insert(video.endpoint)
+            let engine = self.engine
+            let feeds = self.feeds
+            let feed = VideoFeed()
+            let picture = RemotePicture(id: video.endpoint, participantId: participant.id, isScreen: isScreen, feed: feed)
             let groups = video.groups.map { group in
                 NTGSourceGroup(semantics: group.semantics, sources: group.sources.map { NSNumber(value: $0) })
             }
-            let source = self.engine.addIncomingVideo(user: participant.id, endpoint: video.endpoint, groups: groups)
-            if source != 0 {
-                let feed = VideoFeed()
-                self.feeds[source] = feed
-                self.pictures.append(RemotePicture(id: video.endpoint, participantId: participant.id, isScreen: isScreen, feed: feed))
+            self.engineQueue.async {
+                let source = engine.addIncomingVideo(user: participant.id, endpoint: video.endpoint, groups: groups)
+                if source != 0 {
+                    feeds[source] = feed
+                }
+                Task { @MainActor [weak self] in
+                    self?.show(picture, isReceived: source != 0)
+                }
             }
         }
     }
 
-    private func removePictures(where shouldRemove: (RemotePicture) -> Bool) {
-        for picture in self.pictures where shouldRemove(picture) {
-            self.engine.removeIncomingVideo(endpoint: picture.id)
+    private func show(_ picture: RemotePicture, isReceived: Bool) {
+        guard self.endpoints.contains(picture.id) else {
+            // Switched off again in the meantime.
+            return
+        }
+        guard isReceived else {
+            CallLog.shared.write(.video, "The video of someone in the call could not be received.", level: .warning)
+            self.endpoints.remove(picture.id)
+            return
+        }
+        self.pictures.removeAll { $0.id == picture.id }
+        self.pictures.append(picture)
+    }
+
+    private func removePictures(_ endpoints: [String]) {
+        for endpoint in endpoints where self.endpoints.remove(endpoint) != nil {
+            let engine = self.engine
+            self.engineQueue.async {
+                engine.removeIncomingVideo(endpoint: endpoint)
+            }
+        }
+        for picture in self.pictures where endpoints.contains(picture.id) {
             self.feeds.remove(picture.feed)
         }
-        self.pictures.removeAll(where: shouldRemove)
+        if self.pictures.contains(where: { endpoints.contains($0.id) }) {
+            self.pictures.removeAll { endpoints.contains($0.id) }
+        }
     }
 }
 
@@ -394,14 +540,13 @@ final class Traffic: @unchecked Sendable {
 
     func countRefused(_ error: String) {
         let isNew = self.lock.withLock {
+            let isNew = self.reading.error != error
             self.reading.refused += 1
-            defer {
-                self.reading.error = error
-            }
-            return self.reading.error != error
+            self.reading.error = error
+            return isNew
         }
         if isNew {
-            CallLog.shared.write("ntgcalls refuses sound: \(error)")
+            CallLog.shared.write(.sound, "ntgcalls does not take your sound: \(error)", level: .warning)
         }
     }
 
@@ -415,6 +560,21 @@ final class Traffic: @unchecked Sendable {
 
     func read() -> Reading {
         return self.lock.withLock { self.reading }
+    }
+}
+
+/// Whether ntgcalls takes pictures at the moment.
+private final class VideoGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isOpen: Bool {
+        get {
+            return self.lock.withLock { self.value }
+        }
+        set {
+            self.lock.withLock { self.value = newValue }
+        }
     }
 }
 

@@ -29,11 +29,39 @@ final class GlassesCamera {
         }
     }
 
-    /// What is asked of the glasses. Bluetooth is the bottleneck, and Meta says that asking for less gives a better
+    /// What is asked of the glasses. Bluetooth is the bottleneck, and Meta says that asking for less can give a better
     /// picture than heavy compression.
-    static let width = 504
-    static let height = 896
+    enum Quality: String, CaseIterable {
+        case sharp
+        case smooth
+
+        var size: (width: Int, height: Int) {
+            switch self {
+            case .sharp:
+                return (504, 896)
+            case .smooth:
+                return (360, 640)
+            }
+        }
+
+        fileprivate var resolution: StreamingResolution {
+            switch self {
+            case .sharp:
+                return .medium
+            case .smooth:
+                return .low
+            }
+        }
+    }
+
     static let framesPerSecond = 24
+
+    /// Used from the next start on.
+    var quality = Quality(rawValue: UserDefaults.standard.string(forKey: "GlassesCamera.quality") ?? "") ?? .sharp {
+        didSet {
+            UserDefaults.standard.set(self.quality.rawValue, forKey: "GlassesCamera.quality")
+        }
+    }
 
     private(set) var state: State = .off
 
@@ -64,7 +92,7 @@ final class GlassesCamera {
             return
         }
         do {
-            try Wearables.configure()
+            try SlowSteps.shared.run("starting Meta's software") { try Wearables.configure() }
         } catch WearablesError.alreadyConfigured {
         }
         self.isConfigured = true
@@ -102,16 +130,27 @@ final class GlassesCamera {
     private func closeSession() {
         self.tokens.clear()
         self.tokens = ListenerTokenBag()
-        self.camera?.stop()
+        SlowSteps.shared.run("closing the connection to the glasses") {
+            self.camera?.stop()
+            self.session?.stop()
+        }
         self.camera = nil
-        self.session?.stop()
         self.session = nil
     }
 
     private func report(_ state: State) {
         if !Task.isCancelled, self.state != state {
-            CallLog.shared.write("glasses: \(state)")
             self.state = state
+            switch state {
+            case .off:
+                break
+            case .streaming:
+                CallLog.shared.write(.glasses, "The glasses are sending video.")
+            case let .connecting(text), let .paused(text):
+                CallLog.shared.write(.glasses, text)
+            case let .failed(text):
+                CallLog.shared.write(.glasses, text, level: .error)
+            }
         }
     }
 
@@ -132,6 +171,9 @@ final class GlassesCamera {
                 do {
                     try await self.stream(onStreaming: { retries = 0 })
                 } catch let error as StreamDropped {
+                    if !Task.isCancelled {
+                        CallLog.shared.write(.glasses, "The video from the glasses stopped: \(error.reason ?? "no reason given")", level: .warning)
+                    }
                     self.closeSession()
                     retries += 1
                     if retries > Self.maximumRetries {
@@ -196,7 +238,7 @@ final class GlassesCamera {
         try Task.checkCancellation()
         let session: DeviceSession
         do {
-            session = try wearables.createSession(deviceSelector: selector)
+            session = try SlowSteps.shared.run("opening the connection to the glasses") { try wearables.createSession(deviceSelector: selector) }
             self.session = session
             session.errorPublisher.listen { [weak self] error in
                 let text = error.localizedDescription
@@ -206,7 +248,7 @@ final class GlassesCamera {
                     }
                 }
             }.store(in: self.tokens)
-            try session.start()
+            try SlowSteps.shared.run("starting the connection to the glasses") { try session.start() }
         } catch DeviceSessionError.datAppOnTheGlassesUpdateRequired {
             try? await wearables.openDATGlassesAppUpdate()
             throw GlassesError("Your glasses need an update. Install it in Meta AI, then try again.")
@@ -241,8 +283,8 @@ final class GlassesCamera {
         }
         try Task.checkCancellation()
 
-        let configuration = StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: UInt(Self.framesPerSecond))
-        guard let camera = try session.addCamera(config: configuration) else {
+        let configuration = StreamConfiguration(videoCodec: .raw, resolution: self.quality.resolution, frameRate: UInt(Self.framesPerSecond))
+        guard let camera = try SlowSteps.shared.run("opening the glasses' camera", { try session.addCamera(config: configuration) }) else {
             throw StreamDropped(reason: self.lastError ?? "The camera on the glasses is busy.")
         }
         self.camera = camera
@@ -262,7 +304,7 @@ final class GlassesCamera {
                 frameHandler?(pixelBuffer)
             }
         }.store(in: self.tokens)
-        stream.start()
+        SlowSteps.shared.run("starting the glasses' camera") { stream.start() }
 
         let startTime = ProcessInfo.processInfo.systemUptime
         var hasStreamed = false

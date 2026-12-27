@@ -15,6 +15,7 @@ struct GlassesCallApp: App {
                 }
             }
             .onAppear {
+                ScreenWatch.shared.start()
                 self.glasses.prepare()
             }
             .onOpenURL { url in
