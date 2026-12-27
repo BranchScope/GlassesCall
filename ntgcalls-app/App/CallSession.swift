@@ -32,7 +32,8 @@ final class CallSession: Identifiable {
     let glasses: GlassesCamera
 
     private(set) var phase: Phase = .joining
-    private(set) var isMuted = false
+    /// Nobody hears you until you want it.
+    private(set) var isMuted = true
     /// Telegram does not let us speak until an admin allows it.
     private(set) var isMutedByAdmin = false
     private(set) var microphone: CallAudio.Microphone = .phone
@@ -64,6 +65,11 @@ final class CallSession: Identifiable {
     @ObservationIgnored private var connectionState: NTGConnectionState = .connecting
     @ObservationIgnored private var isSendingVideo = false
     @ObservationIgnored private var isRejoining = false
+    /// Turning on the glasses switches sound and microphone to them, until the iPhone is chosen by hand.
+    @ObservationIgnored private var soundFollowsGlasses = true
+    @ObservationIgnored private var mustUnmuteForGlasses = false
+    /// Nobody pressed the microphone button since the glasses turned the microphone on.
+    @ObservationIgnored private var wasUnmutedByGlasses = false
 
     init(call: CallInfo, telegram: TelegramService, glasses: GlassesCamera) {
         self.call = call
@@ -81,7 +87,12 @@ final class CallSession: Identifiable {
         })
         self.glassesFeed = glassesFeed
 
+        // The app hands in sound and pictures itself, so ntgcalls neither has nor needs devices of its own.
+        let harmless = ["No STUN server configured", "Unable to set playout device", "Failed to initialize recording"]
         NTGCallEngine.setLogHandler { line in
+            if harmless.contains(where: { line.contains($0) }) {
+                return
+            }
             // ntgcalls' own files end in .cpp. Of WebRTC, only warnings and errors get here.
             let words = ["fail", "error", "unable", "invalid", "timeout"]
             let isTrouble = !line.contains(".cpp:") || words.contains { line.localizedCaseInsensitiveContains($0) }
@@ -117,6 +128,17 @@ final class CallSession: Identifiable {
                     self.audioProblem = status.problem
                 }
             }
+        }
+
+        audio.microphoneHandler = { [weak self] microphone in
+            Task { @MainActor [weak self] in
+                if let self, self.microphone != microphone {
+                    self.microphone = microphone
+                }
+            }
+        }
+        glasses.soundHandler = { [weak self] in
+            await self?.prepareGlassesSound()
         }
 
         let sender = LatestPictureQueue(label: "glasses-to-call") { picture in
@@ -224,7 +246,11 @@ final class CallSession: Identifiable {
         if let answer = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any], answer["stream"] != nil {
             throw CallError(errorDescription: "This video chat is so large that you can only listen. Ask an admin to let you speak.")
         }
-        try await self.onEngine { try $0.connect(response: response) }
+        let isMuted = self.isMuted
+        try await self.onEngine {
+            try $0.connect(response: response)
+            $0.setMuted(isMuted)
+        }
     }
 
     private func waitForConnection() async throws -> Bool {
@@ -255,6 +281,7 @@ final class CallSession: Identifiable {
         self.videoStatistics.stop()
         self.glasses.stop()
         self.glasses.frameHandler = nil
+        self.glasses.soundHandler = nil
         self.telegram.callHandler = nil
         self.telegram.participantHandler = nil
         self.audio.stop()
@@ -266,7 +293,7 @@ final class CallSession: Identifiable {
     // MARK: - Controls
 
     func toggleMute() async {
-        guard let me = self.participants.values.first(where: { $0.isMe }) else {
+        guard self.participants.values.contains(where: { $0.isMe }) else {
             self.problem = "Telegram has not put you in the call's list yet. Try again in a moment."
             return
         }
@@ -274,26 +301,70 @@ final class CallSession: Identifiable {
             self.problem = "An admin has muted you. Ask them to let you speak."
             return
         }
-        let isMuted = !self.isMuted
+        self.wasUnmutedByGlasses = false
+        self.mustUnmuteForGlasses = false
         do {
-            try await self.telegram.setMuted(self.call.groupCallId, participantId: me.id, isMuted)
-            try await self.onEngine { $0.setMuted(isMuted) }
-            self.isMuted = isMuted
+            try await self.setMuted(!self.isMuted)
         } catch {
             self.problem = error.localizedDescription
         }
     }
 
-    func use(_ microphone: CallAudio.Microphone) async {
-        self.microphone = microphone
-        self.audio.use(microphone)
-        if self.isCameraOn, microphone == .bluetooth {
-            // Meta wants the headset connection to be ready before the camera starts.
-            self.glasses.stop()
-            try? await Task.sleep(for: .seconds(2))
-            if self.isCameraOn, self.phase == .connected {
-                self.glasses.start()
+    private func setMuted(_ isMuted: Bool) async throws {
+        guard let me = self.participants.values.first(where: { $0.isMe }) else {
+            throw CallError(errorDescription: "Telegram has not put you in the call's list yet.")
+        }
+        try await self.telegram.setMuted(self.call.groupCallId, participantId: me.id, isMuted)
+        try await self.onEngine { $0.setMuted(isMuted) }
+        self.isMuted = isMuted
+    }
+
+    /// Runs each time before the glasses begin to film, also after an interruption.
+    private func prepareGlassesSound() async {
+        guard self.isCameraOn, self.soundFollowsGlasses else {
+            return
+        }
+        if self.microphone != .bluetooth {
+            self.microphone = await self.audio.use(.bluetooth)
+            if self.microphone == .bluetooth {
+                // Meta's advice: give the connection time to settle.
+                try? await Task.sleep(for: .seconds(2))
             }
+        }
+        guard self.mustUnmuteForGlasses, self.isCameraOn, self.microphone == .bluetooth else {
+            return
+        }
+        self.mustUnmuteForGlasses = false
+        if self.isMuted, !self.isMutedByAdmin {
+            do {
+                try await self.setMuted(false)
+                self.wasUnmutedByGlasses = true
+                CallLog.shared.write(.sound, "The glasses' microphone is on.")
+            } catch {
+                CallLog.shared.write(.sound, "The glasses' microphone could not be turned on: \(error.localizedDescription)", level: .warning)
+            }
+        }
+    }
+
+    private func leaveGlassesSound() async {
+        self.mustUnmuteForGlasses = false
+        if self.wasUnmutedByGlasses, !self.isMuted {
+            // Otherwise the iPhone's microphone would be on without anybody asking for it.
+            try? await self.setMuted(true)
+        }
+        self.wasUnmutedByGlasses = false
+        if self.soundFollowsGlasses, self.microphone == .bluetooth {
+            self.microphone = await self.audio.use(.phone)
+        }
+    }
+
+    func use(_ microphone: CallAudio.Microphone) async {
+        self.soundFollowsGlasses = microphone == .bluetooth
+        if self.isCameraOn, microphone == .bluetooth {
+            // Meta wants the sound to be ready before the camera starts. prepareGlassesSound sees to that.
+            self.glasses.start()
+        } else {
+            self.microphone = await self.audio.use(microphone)
         }
     }
 
@@ -312,9 +383,11 @@ final class CallSession: Identifiable {
             self.glasses.stop()
             self.videoStatistics.stop()
             await self.setSendingVideo(false)
+            await self.leaveGlassesSound()
         } else {
             CallLog.shared.write(.glasses, "You turned the glasses on.")
             self.isCameraOn = true
+            self.mustUnmuteForGlasses = true
             self.videoStatistics.start()
             self.glasses.start()
         }

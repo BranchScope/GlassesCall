@@ -57,7 +57,7 @@ final class GlassesCamera {
     static let framesPerSecond = 24
 
     /// Used from the next start on.
-    var quality = Quality(rawValue: UserDefaults.standard.string(forKey: "GlassesCamera.quality") ?? "") ?? .sharp {
+    var quality = Quality(rawValue: UserDefaults.standard.string(forKey: "GlassesCamera.quality") ?? "") ?? .smooth {
         didSet {
             UserDefaults.standard.set(self.quality.rawValue, forKey: "GlassesCamera.quality")
         }
@@ -67,6 +67,8 @@ final class GlassesCamera {
 
     /// Called on any thread.
     @ObservationIgnored var frameHandler: (@Sendable (CVPixelBuffer) -> Void)?
+    /// The glasses are connected and about to film. Meta wants their sound to be ready before that.
+    @ObservationIgnored var soundHandler: (@MainActor () async -> Void)?
 
     private static let wasLinkedKey = "GlassesCamera.wasLinked"
     private static let maximumRetries = 5
@@ -281,6 +283,8 @@ final class GlassesCamera {
             }
             self.report(.connecting("Connecting to your glasses…"))
         }
+        try Task.checkCancellation()
+        await self.soundHandler?()
         try Task.checkCancellation()
 
         let configuration = StreamConfiguration(videoCodec: .raw, resolution: self.quality.resolution, frameRate: UInt(Self.framesPerSecond))

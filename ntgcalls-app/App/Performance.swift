@@ -120,6 +120,10 @@ final class VideoStatistics: @unchecked Sendable {
         }
 
         self.ticks += 1
+        guard self.lock.withLock({ self.lastArrival }) > 0 else {
+            // Still connecting.
+            return
+        }
         if self.ticks % 5 == 0 || self.ticks == 2 {
             let numbers = String(
                 format: "The glasses deliver %.1f pictures a second (%@, longest pause %d ms). %.1f shown, %.1f sent, %.1f skipped. Sending one takes %.1f ms. Processor %d %%, temperature %@.",

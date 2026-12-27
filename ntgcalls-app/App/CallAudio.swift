@@ -37,6 +37,8 @@ final class CallAudio: @unchecked Sendable {
     var captureHandler: ((Data) -> Void)?
     /// Called every second, on the queue above.
     var statusHandler: ((Status) -> Void)?
+    /// Called with the microphone that is really in use, on the queue above.
+    var microphoneHandler: ((Microphone) -> Void)?
 
     private let playback = SampleQueue(capacity: Int(CallAudio.sampleRate) / 2)
     private let meter = SoundMeter()
@@ -49,8 +51,11 @@ final class CallAudio: @unchecked Sendable {
     private var microphone: Microphone = .phone
     private var isRunning = false
     private var isInterrupted = false
-    private var isRestartPlanned = false
-    private var lastStart = 0.0
+    private var isResumePlanned = false
+    private var resumeTimes: [Double] = []
+    private var inputFormat: AVAudioFormat?
+    private var lastRoute = ""
+    private var secondsWithoutHeadset = 0
     private var wantsEchoRemoval = true
     private var piecesAtLastCheck = 0
     private var piecesAtStart = 0
@@ -90,12 +95,20 @@ final class CallAudio: @unchecked Sendable {
         self.playback.write(samples)
     }
 
-    func use(_ microphone: Microphone) {
-        Self.queue.async {
-            self.microphone = microphone
-            self.wantsEchoRemoval = true
-            self.attempts = 0
-            self.restart("another microphone was chosen")
+    /// Returns the microphone that is in use afterwards: the phone's when no headset could be reached.
+    @discardableResult
+    func use(_ microphone: Microphone) async -> Microphone {
+        return await withCheckedContinuation { continuation in
+            Self.queue.async {
+                if self.isRunning {
+                    self.microphone = microphone
+                    self.wantsEchoRemoval = true
+                    self.attempts = 0
+                    self.resumeTimes = []
+                    self.restart(microphone == .phone ? "the iPhone's microphone was chosen" : "the glasses' or headset's microphone was chosen")
+                }
+                continuation.resume(returning: self.microphone)
+            }
         }
     }
 
@@ -103,15 +116,18 @@ final class CallAudio: @unchecked Sendable {
 
     private func observe() {
         self.observers = [
-            // Comes when the sound hardware changes. Usually the engine has stopped then, but starting it can bring this up
-            // as well, so it is started again only if it really stands still.
+            // iOS stops the engine when the sound hardware changes. Turning on echo removal is such a change, too.
             self.on(.AVAudioEngineConfigurationChange) { audio, notification in
                 if notification.object as? AVAudioEngine === audio.engine {
-                    audio.planRestart()
+                    audio.planResume()
                 }
             },
-            self.on(AVAudioSession.routeChangeNotification) { _, _ in
-                CallLog.shared.write(.sound, "iOS now uses \(CallAudio.describeRoute()).")
+            self.on(AVAudioSession.routeChangeNotification) { audio, _ in
+                let route = CallAudio.describeRoute()
+                if audio.lastRoute != route {
+                    audio.lastRoute = route
+                    CallLog.shared.write(.sound, "iOS now uses \(route).")
+                }
             },
             self.on(AVAudioSession.interruptionNotification) { audio, notification in
                 let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
@@ -139,31 +155,68 @@ final class CallAudio: @unchecked Sendable {
         }
     }
 
-    /// Changes come in bursts, above all when the glasses connect. One start after the last of them is enough.
-    private func planRestart() {
-        guard !self.isRestartPlanned else {
+    /// Changes come in bursts, above all when the glasses connect. Going on once after them is enough.
+    private func planResume() {
+        guard !self.isResumePlanned else {
             return
         }
-        self.isRestartPlanned = true
-        let sinceLastStart = ProcessInfo.processInfo.systemUptime - self.lastStart
-        Self.queue.asyncAfter(deadline: .now() + max(0.7, 2.5 - sinceLastStart)) { [weak self] in
+        self.isResumePlanned = true
+        Self.queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self else {
                 return
             }
-            self.isRestartPlanned = false
+            self.isResumePlanned = false
             if self.isRunning, !self.isInterrupted, !self.engine.isRunning {
-                self.restart("the sound hardware changed")
+                self.resume()
             }
         }
     }
 
+    /// Lets the same engine go on. A new one would turn on echo removal again, which makes iOS stop the engine again, and so
+    /// on for ever.
+    private func resume() {
+        let now = ProcessInfo.processInfo.systemUptime
+        self.resumeTimes = self.resumeTimes.filter { now - $0 < 20 } + [now]
+        guard self.resumeTimes.count <= 4 else {
+            CallLog.shared.write(.sound, "iOS keeps stopping the sound. Trying without echo removal.", level: .warning)
+            self.resumeTimes = []
+            self.wantsEchoRemoval = false
+            self.restart("iOS kept stopping it")
+            return
+        }
+        if self.engine.inputNode.outputFormat(forBus: 0) == self.inputFormat {
+            do {
+                if self.engine.outputNode.outputFormat(forBus: 0).sampleRate > 0 {
+                    self.engine.connect(self.engine.mainMixerNode, to: self.engine.outputNode, format: nil)
+                }
+                self.engine.prepare()
+                try self.engine.start()
+                CallLog.shared.write(.sound, "Sound goes on after iOS changed the sound hardware.")
+                return
+            } catch {
+                CallLog.shared.write(.sound, "Sound could not go on: \(error.localizedDescription)", level: .warning)
+            }
+        }
+        self.restart("the sound hardware changed")
+    }
     /// iOS does not always say when the microphone has gone quiet, so look.
     private func check() {
         let reading = self.meter.read()
         self.secondsWithoutSound = reading.pieces == self.piecesAtLastCheck ? self.secondsWithoutSound + 1 : 0
         self.piecesAtLastCheck = reading.pieces
 
-        if !self.isInterrupted, !self.isRestartPlanned {
+        if self.microphone == .bluetooth, !self.isInterrupted {
+            let hasHeadset = AVAudioSession.sharedInstance().currentRoute.inputs.contains { $0.portType == .bluetoothHFP }
+            self.secondsWithoutHeadset = hasHeadset ? 0 : self.secondsWithoutHeadset + 1
+            if self.secondsWithoutHeadset >= 3 {
+                CallLog.shared.write(.sound, "The glasses' or headset's sound is gone. Going back to the iPhone.", level: .warning)
+                self.microphone = .phone
+                self.wantsEchoRemoval = true
+                self.restart("the headset is gone")
+            }
+        }
+
+        if !self.isInterrupted, !self.isResumePlanned {
             if self.secondsWithoutSound >= 4 {
                 if self.attempts < 6 {
                     self.attempts += 1
@@ -187,6 +240,7 @@ final class CallAudio: @unchecked Sendable {
 
     private func restart(_ reason: String) {
         self.stopEngine()
+        self.secondsWithoutHeadset = 0
         self.secondsWithoutSound = 0
         self.status.restarts += 1
         self.meter.forgetSound()
@@ -198,13 +252,18 @@ final class CallAudio: @unchecked Sendable {
             self.status.problem = nil
             let seconds = ProcessInfo.processInfo.systemUptime - start
             CallLog.shared.write(.sound, "Sound started because \(reason): \(Self.describeRoute()), \(self.status.sampleRate) Hz, echo removal \(self.status.removesEcho ? "on" : "off"). " + String(format: "It took %.2f seconds.", seconds))
+        } catch where self.microphone == .bluetooth {
+            CallLog.shared.write(.sound, "The glasses' or headset's sound cannot be used: \(error.localizedDescription) Using the iPhone.", level: .warning)
+            self.microphone = .phone
+            self.restart("the headset cannot be used")
+            return
         } catch {
             self.status.problem = error.localizedDescription
             CallLog.shared.write(.sound, "Sound could not be started (\(reason)): \(error.localizedDescription) [\((error as NSError).domain) \((error as NSError).code)]", level: .error)
         }
-        self.lastStart = ProcessInfo.processInfo.systemUptime
         self.updateRoute()
         self.statusHandler?(self.status)
+        self.microphoneHandler?(self.microphone)
     }
 
     private func updateRoute() {
@@ -232,7 +291,15 @@ final class CallAudio: @unchecked Sendable {
         case .bluetooth:
             try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP])
             try session.setActive(true)
-            guard let headset = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else {
+            // It can take a moment until iOS lists it.
+            var headset: AVAudioSessionPortDescription?
+            for attempt in 0 ..< 12 where headset == nil {
+                if attempt > 0 {
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+                headset = session.availableInputs?.first { $0.portType == .bluetoothHFP }
+            }
+            guard let headset else {
                 throw AudioError(errorDescription: "No Bluetooth microphone was found.")
             }
             try session.setPreferredInput(headset)
@@ -280,6 +347,7 @@ final class CallAudio: @unchecked Sendable {
 
         engine.prepare()
         try engine.start()
+        self.inputFormat = inputFormat
         self.status.sampleRate = Int(inputFormat.sampleRate)
         self.status.removesEcho = removesEcho
     }
