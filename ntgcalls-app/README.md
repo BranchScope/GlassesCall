@@ -25,7 +25,16 @@ A small iPhone app that joins Telegram group video chats with your Ray-Ban Meta 
 
 The others see your video once the picture from the glasses arrives.
 
-You join muted, with the iPhone's sound. Turning on the glasses switches the sound and the microphone to them and turns the microphone on; turning them off goes back to the iPhone, muted. The settings button lets you choose the iPhone's sound instead, also while the glasses film.
+You join muted, with the iPhone's sound. Turning on the glasses switches the sound and the microphone to them and turns the microphone on; turning them off goes back to the iPhone, muted. The settings button changes this, also while the glasses film. The video then starts again, which takes a few seconds.
+
+| Setting | Choice | What it does |
+| --- | --- | --- |
+| Sound | Glasses, voice | One voice at 16 kHz in both directions, as in a phone call. Keeps the sounds around you out |
+| | Glasses, studio | The glasses' microphone at up to 48 kHz inside the video, and full quality in your ears. Experimental at Meta: the others also hear what is around you, and perhaps themselves. If it does not work, the app goes back to voice |
+| | iPhone microphone, glasses' loudspeaker | 48 kHz from the iPhone, full quality in your ears. Turn the microphone on yourself |
+| | iPhone | Nothing but the video goes over Bluetooth |
+| Picture | Sharper or smoother | 504 x 896 or 360 x 640 |
+| Pictures a second | 15, 24 or 30 | Only what Bluetooth can carry with the other choices |
 
 ## When something does not work
 
@@ -41,7 +50,7 @@ The logs are also in the Files app under **On My iPhone > Glasses Call > Logs**.
 - Group video chats only. One-to-one calls and starting a video chat are not there yet.
 - You cannot be in the same video chat with the Telegram app at the same time with the same account.
 - Live streams, and chats so large that you may only listen, do not work.
-- Video from the glasses comes over Bluetooth, at up to 504 x 896 and 15 frames per second. The glasses lower the size by themselves when Bluetooth gets slow.
+- Video from the glasses comes over Bluetooth, at up to 504 x 896 and 15 frames per second or 360 x 640 and 30. With the iPhone's sound, 504 x 896 goes up to 24. The glasses lower both by themselves when Bluetooth gets slow, but not below 15. Their 720 x 1280 needs Wi-Fi, which needs a permission that free Apple accounts cannot get.
 
 ## How it works
 

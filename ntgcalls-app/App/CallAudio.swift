@@ -8,10 +8,27 @@ import os
 /// Works on a queue of its own: starting the sound can take a second, and connecting the glasses makes iOS change it
 /// several times. The screen must not wait for that.
 final class CallAudio: @unchecked Sendable {
-    enum Microphone {
+    enum Microphone: String {
         case phone
-        /// The glasses or another headset. iOS then plays the call there, too.
+        /// The phone's microphone, with the call in the glasses or another headset, in full quality.
+        case phoneWithHeadset
+        /// The glasses or another headset, as in a phone call: one voice, 16 kHz in both directions.
         case bluetooth
+        /// The sound that comes with the glasses' video, handed in with `receive`. Has the call in the glasses in full quality.
+        case stream
+
+        fileprivate var name: String {
+            switch self {
+            case .phone:
+                return "the iPhone's sound"
+            case .phoneWithHeadset:
+                return "the iPhone's microphone with the glasses' loudspeaker"
+            case .bluetooth:
+                return "the glasses' or headset's sound"
+            case .stream:
+                return "the microphone in the glasses' video"
+            }
+        }
     }
 
     struct Status: Equatable {
@@ -25,6 +42,8 @@ final class CallAudio: @unchecked Sendable {
         var level: Float = 0
         /// How much louder the voice is made.
         var gain: Float = 1
+        /// How much sound the microphone delivers at a time, in milliseconds. It arrives late by as much.
+        var delivery = 0
         var restarts = 0
         var problem: String?
     }
@@ -56,6 +75,9 @@ final class CallAudio: @unchecked Sendable {
     private var isResumePlanned = false
     private var resumeTimes: [Double] = []
     private var inputFormat: AVAudioFormat?
+    private var hasTap = false
+    private var streamRecorder: Recorder?
+    private var hasLoggedDelivery = false
     private var lastRoute = ""
     private var secondsWithoutHeadset = 0
     private var wantsEchoRemoval = true
@@ -97,6 +119,27 @@ final class CallAudio: @unchecked Sendable {
         self.playback.write(samples)
     }
 
+    /// Takes the sound that comes with the glasses' video. Can be called on any thread.
+    func receive(_ buffer: AVAudioPCMBuffer) {
+        let delivery = Delivery(buffer: buffer)
+        Self.queue.async {
+            guard self.isRunning, self.microphone == .stream else {
+                return
+            }
+            let format = delivery.buffer.format
+            if self.streamRecorder == nil || self.status.sampleRate != Int(format.sampleRate) {
+                self.streamRecorder = self.makeRecorder(format)
+                self.status.sampleRate = Int(format.sampleRate)
+            }
+            self.streamRecorder?.take(delivery.buffer)
+        }
+    }
+
+    /// Nobody writes to the buffer any more once it is here.
+    private struct Delivery: @unchecked Sendable {
+        let buffer: AVAudioPCMBuffer
+    }
+
     /// Returns the microphone that is in use afterwards: the phone's when no headset could be reached.
     @discardableResult
     func use(_ microphone: Microphone) async -> Microphone {
@@ -107,7 +150,7 @@ final class CallAudio: @unchecked Sendable {
                     self.wantsEchoRemoval = true
                     self.attempts = 0
                     self.resumeTimes = []
-                    self.restart(microphone == .phone ? "the iPhone's microphone was chosen" : "the glasses' or headset's microphone was chosen")
+                    self.restart("\(microphone.name) was chosen")
                 }
                 continuation.resume(returning: self.microphone)
             }
@@ -186,7 +229,7 @@ final class CallAudio: @unchecked Sendable {
             self.restart("iOS kept stopping it")
             return
         }
-        if self.engine.inputNode.outputFormat(forBus: 0) == self.inputFormat {
+        if !self.hasTap || self.engine.inputNode.outputFormat(forBus: 0) == self.inputFormat {
             do {
                 if self.engine.outputNode.outputFormat(forBus: 0).sampleRate > 0 {
                     self.engine.connect(self.engine.mainMixerNode, to: self.engine.outputNode, format: nil)
@@ -201,6 +244,7 @@ final class CallAudio: @unchecked Sendable {
         }
         self.restart("the sound hardware changed")
     }
+
     /// iOS does not always say when the microphone has gone quiet, so look.
     private func check() {
         let reading = self.meter.read()
@@ -218,7 +262,8 @@ final class CallAudio: @unchecked Sendable {
             }
         }
 
-        if !self.isInterrupted, !self.isResumePlanned {
+        // The glasses' video brings its own sound, and GlassesCamera looks after it.
+        if !self.isInterrupted, !self.isResumePlanned, self.microphone != .stream {
             if self.secondsWithoutSound >= 4 {
                 if self.attempts < 6 {
                     self.attempts += 1
@@ -237,6 +282,11 @@ final class CallAudio: @unchecked Sendable {
         self.status.pieces = reading.pieces
         self.status.level = reading.level
         self.status.gain = reading.gain
+        self.status.delivery = reading.delivery
+        if !self.hasLoggedDelivery, reading.delivery > 0, reading.pieces - self.piecesAtStart > 200 {
+            self.hasLoggedDelivery = true
+            CallLog.shared.write(.sound, "The microphone delivers \(reading.delivery) ms at a time, at \(self.status.sampleRate) Hz.")
+        }
         self.updateRoute()
         self.statusHandler?(self.status)
     }
@@ -248,6 +298,7 @@ final class CallAudio: @unchecked Sendable {
         self.status.restarts += 1
         self.meter.forgetSound()
         self.piecesAtStart = self.meter.read().pieces
+        self.hasLoggedDelivery = false
         let start = ProcessInfo.processInfo.systemUptime
         do {
             try self.configureSession()
@@ -256,8 +307,8 @@ final class CallAudio: @unchecked Sendable {
             self.status.problem = nil
             let seconds = ProcessInfo.processInfo.systemUptime - start
             CallLog.shared.write(.sound, "Sound started because \(reason): \(Self.describeRoute()), \(self.status.sampleRate) Hz, echo removal \(self.status.removesEcho ? "on" : "off"). " + String(format: "It took %.2f seconds.", seconds))
-        } catch where self.microphone == .bluetooth {
-            CallLog.shared.write(.sound, "The glasses' or headset's sound cannot be used: \(error.localizedDescription) Using the iPhone.", level: .warning)
+        } catch where self.microphone != .phone {
+            CallLog.shared.write(.sound, "It is not possible to use \(self.microphone.name): \(error.localizedDescription) Using the iPhone.", level: .warning)
             self.microphone = .phone
             self.restart("the headset cannot be used")
             return
@@ -286,6 +337,8 @@ final class CallAudio: @unchecked Sendable {
 
     private func configureSession() throws {
         let session = AVAudioSession.sharedInstance()
+        // Small pieces, little delay. iOS takes what the hardware can do.
+        try? session.setPreferredIOBufferDuration(0.01)
         switch self.microphone {
         case .phone:
             // Not the modes videoChat or voiceChat: they let iOS pick a Bluetooth microphone. With the glasses connected
@@ -307,6 +360,22 @@ final class CallAudio: @unchecked Sendable {
                 throw AudioError(errorDescription: "No Bluetooth microphone was found.")
             }
             try session.setPreferredInput(headset)
+        case .phoneWithHeadset:
+            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothA2DP])
+            try session.setActive(true)
+            if let microphone = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try session.setPreferredInput(microphone)
+            }
+            for _ in 0 ..< 12 where !session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothA2DP }) {
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+            guard session.currentRoute.outputs.contains(where: { $0.portType == .bluetoothA2DP }) else {
+                throw AudioError(errorDescription: "No Bluetooth loudspeaker was found.")
+            }
+        case .stream:
+            // Recording through iOS would switch the glasses to the quality of a phone call.
+            try session.setCategory(.playback, mode: .default)
+            try session.setActive(true)
         }
     }
 
@@ -318,7 +387,12 @@ final class CallAudio: @unchecked Sendable {
     }
 
     private func stopEngine() {
-        self.engine.inputNode.removeTap(onBus: 0)
+        // Even asking for the input node would make an engine that only plays want a microphone.
+        if self.hasTap {
+            self.engine.inputNode.removeTap(onBus: 0)
+            self.hasTap = false
+        }
+        self.streamRecorder = nil
         self.engine.stop()
         self.engine = AVAudioEngine()
     }
@@ -345,22 +419,39 @@ final class CallAudio: @unchecked Sendable {
         }
         engine.attach(source)
         engine.connect(source, to: engine.mainMixerNode, format: playbackFormat)
+        // What has piled up in the meantime would stay as a delay.
+        playback.clear()
+
+        guard self.microphone != .stream else {
+            engine.prepare()
+            try engine.start()
+            self.inputFormat = nil
+            self.status.sampleRate = 0
+            self.status.removesEcho = false
+            return
+        }
 
         let inputFormat = engine.inputNode.outputFormat(forBus: 0)
-        guard let recorder = Recorder(inputFormat: inputFormat, leveler: VoiceLeveler(maximumGain: self.microphone == .bluetooth ? 12 : 6), meter: self.meter, handler: { [weak self] piece in
-            self?.captureHandler?(piece)
-        }) else {
+        guard let recorder = self.makeRecorder(inputFormat) else {
             throw AudioError(errorDescription: "The microphone cannot be used (\(inputFormat.sampleRate) Hz, \(inputFormat.channelCount) channels).")
         }
         engine.inputNode.installTap(onBus: 0, bufferSize: 960, format: inputFormat) { buffer, _ in
             recorder.take(buffer)
         }
+        self.hasTap = true
 
         engine.prepare()
         try engine.start()
         self.inputFormat = inputFormat
         self.status.sampleRate = Int(inputFormat.sampleRate)
         self.status.removesEcho = removesEcho
+    }
+
+    private func makeRecorder(_ format: AVAudioFormat) -> Recorder? {
+        let leveler = VoiceLeveler(maximumGain: self.microphone == .bluetooth ? 12 : 6)
+        return Recorder(inputFormat: format, leveler: leveler, meter: self.meter, handler: { [weak self] piece in
+            self?.captureHandler?(piece)
+        })
     }
 
     private struct AudioError: LocalizedError {
@@ -398,7 +489,6 @@ private final class Recorder {
         // With echo removal on, the microphone can have more channels. The first one is the voice.
         guard
             buffer.frameLength > 0,
-            let channels = buffer.floatChannelData,
             let mono = AVAudioPCMBuffer(pcmFormat: self.monoFormat, frameCapacity: buffer.frameLength),
             let monoSamples = mono.floatChannelData
         else {
@@ -407,9 +497,18 @@ private final class Recorder {
         mono.frameLength = buffer.frameLength
         // Interleaved channels sit next to each other, others behind each other.
         let stride = buffer.stride
-        for index in 0 ..< Int(buffer.frameLength) {
-            monoSamples[0][index] = channels[0][index * stride]
+        if let channels = buffer.floatChannelData {
+            for index in 0 ..< Int(buffer.frameLength) {
+                monoSamples[0][index] = channels[0][index * stride]
+            }
+        } else if let channels = buffer.int16ChannelData {
+            for index in 0 ..< Int(buffer.frameLength) {
+                monoSamples[0][index] = Float(channels[0][index * stride]) / 32768
+            }
+        } else {
+            return
         }
+        self.meter.note(delivery: Int(Double(buffer.frameLength) / self.monoFormat.sampleRate * 1000))
 
         let capacity = AVAudioFrameCount(Double(buffer.frameLength) * CallAudio.sampleRate / self.monoFormat.sampleRate) + 64
         guard let output = AVAudioPCMBuffer(pcmFormat: self.converter.outputFormat, frameCapacity: capacity) else {
@@ -504,6 +603,7 @@ private final class SoundMeter: @unchecked Sendable {
         var pieces = 0
         var level: Float = 0
         var gain: Float = 1
+        var delivery = 0
         var hasHeardAnything = false
     }
 
@@ -523,8 +623,13 @@ private final class SoundMeter: @unchecked Sendable {
         }
     }
 
+    func note(delivery: Int) {
+        self.reading.withLock { $0.delivery = delivery }
+    }
+
     func forgetSound() {
         self.reading.withLock { reading in
+            reading.delivery = 0
             reading.level = 0
             reading.hasHeardAnything = false
         }
@@ -537,6 +642,10 @@ private final class SoundMeter: @unchecked Sendable {
 /// Holds what has arrived until the loudspeaker asks for it. Drops the oldest sound when too much piles up, so that the
 /// call does not fall behind.
 private final class SampleQueue: @unchecked Sendable {
+    /// More than this is a delay that nobody needs. Then only the newest stays.
+    private static let mostSamples = 12_000
+    private static let samplesToKeep = 4_800
+
     private struct Storage {
         var samples: [Float]
         var start = 0
@@ -562,6 +671,17 @@ private final class SampleQueue: @unchecked Sendable {
                     }
                 }
             }
+            if storage.count > Self.mostSamples {
+                storage.start = (storage.start + storage.count - Self.samplesToKeep) % capacity
+                storage.count = Self.samplesToKeep
+            }
+        }
+    }
+
+    func clear() {
+        self.storage.withLockUnchecked { storage in
+            storage.start = 0
+            storage.count = 0
         }
     }
 

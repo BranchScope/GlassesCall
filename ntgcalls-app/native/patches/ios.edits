@@ -97,3 +97,32 @@ The few places in ntgcalls that assume a computer whenever it is not Android.
         }
 #endif
 === END
+
+=== FILE ntgcalls/src/media/stream_manager.cpp
+=== FIND
+        if (pixels <= kFullHdPixels) {
+            return std::nullopt;
+        }
+=== REPLACE
+        if (pixels <= kFullHdPixels) {
+#ifdef IS_IOS
+            // WebRTC's own limits are for webcams. The glasses' pictures have been compressed once already, so leave more
+            // room, or little of them remains. Shared out by OutgoingVideoChannel::cap_bitrate.
+            return 4600000;
+#else
+            return std::nullopt;
+#endif
+        }
+=== END
+
+=== FILE wrtc/include/wrtc/interfaces/media/channels/outgoing_video_channel.hpp
+=== FIND
+        static constexpr std::array kLowerLayerMaxBitrates = {1200000, 3400000};
+=== REPLACE
+#ifdef IS_IOS
+        // The glasses' pictures are so small that WebRTC sends two sizes of three: the second is the large one.
+        static constexpr std::array kLowerLayerMaxBitrates = {300000, 2000000};
+#else
+        static constexpr std::array kLowerLayerMaxBitrates = {1200000, 3400000};
+#endif
+=== END

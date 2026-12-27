@@ -79,6 +79,10 @@ final class TelegramService {
     /// Groups and channels, as opposed to people.
     @ObservationIgnored private var groups: Set<Int64> = []
     @ObservationIgnored private var watchedChats: [Int64] = []
+    /// The latest chats are there. The others can still be on their way.
+    @ObservationIgnored private var hasLatestChats = false
+    @ObservationIgnored private var readyTime = 0.0
+    @ObservationIgnored private var hasLoggedFirstCall = false
     /// Chats that had a video chat before, the latest first. They are the likeliest to have one again.
     @ObservationIgnored private var chatsWithCalls = (UserDefaults.standard.array(forKey: TelegramService.chatsWithCallsKey) as? [NSNumber] ?? []).map(\.int64Value)
 
@@ -115,14 +119,14 @@ final class TelegramService {
             default:
                 break
             }
-            self.videoChats[value.chat.id] = value.chat.videoChat
-            self.updateCalls()
+            self.update(value.chat.videoChat, of: value.chat.id)
         case let .updateChatTitle(value):
             self.titles[value.chatId] = value.title
-            self.updateCalls()
+            if self.videoChats[value.chatId] != nil {
+                self.updateCalls()
+            }
         case let .updateChatVideoChat(value):
-            self.videoChats[value.chatId] = value.videoChat
-            self.updateCalls()
+            self.update(value.videoChat, of: value.chatId)
         case let .updateGroupCall(value):
             self.callHandler?(value.groupCall.id, Self.state(value.groupCall))
         case let .updateGroupCallParticipant(value):
@@ -149,6 +153,7 @@ final class TelegramService {
             self.loginStep = .password(hint: value.passwordHint)
         case .authorizationStateReady:
             self.loginStep = .ready
+            self.readyTime = ProcessInfo.processInfo.systemUptime
             Task {
                 await self.loadChats()
             }
@@ -169,6 +174,8 @@ final class TelegramService {
             self.names = [:]
             self.groups = []
             self.watchedChats = []
+            self.hasLatestChats = false
+            self.hasLoggedFirstCall = false
             self.chatsWithCalls = []
             UserDefaults.standard.removeObject(forKey: Self.chatsWithCallsKey)
             self.calls = []
@@ -244,11 +251,14 @@ final class TelegramService {
             self.isLoadingChats = false
         }
         let start = ProcessInfo.processInfo.systemUptime
-        for _ in 0 ..< 10 {
+        for page in 0 ..< 12 {
             do {
-                try await self.request { try await $0.loadChats(chatList: .chatListMain, limit: 100) }
+                // The first ones quickly: a video chat brings its group to the top.
+                try await self.request { try await $0.loadChats(chatList: .chatListMain, limit: page == 0 ? 40 : 100) }
+                self.hasLatestChats = true
             } catch {
                 // Telegram answers with an error once there are no more.
+                self.hasLatestChats = true
                 break
             }
         }
@@ -264,13 +274,14 @@ final class TelegramService {
         self.watchedChats = []
         var opened: [Int64] = []
         while !Task.isCancelled {
-            for chatId in await self.chatsToWatch() where opened.count < Self.maximumWatchedChats && !opened.contains(chatId) && !Task.isCancelled {
-                if await self.open(chatId) {
-                    opened.append(chatId)
-                    self.watchedChats = opened
-                }
+            let hadLatestChats = self.hasLatestChats
+            let new = await self.chatsToWatch().filter { !opened.contains($0) }.prefix(Self.maximumWatchedChats - opened.count)
+            if !new.isEmpty {
+                opened += await self.open(Array(new))
+                self.watchedChats = opened
             }
-            try? await Task.sleep(for: .seconds(5))
+            // Soon again at the start, when the chats are only just coming in.
+            try? await Task.sleep(for: hadLatestChats && !opened.isEmpty ? .seconds(5) : .milliseconds(200))
         }
         for chatId in opened {
             _ = try? await self.request { try await $0.closeChat(chatId: chatId) }
@@ -279,18 +290,44 @@ final class TelegramService {
 
     /// Asks about the watched chats now. What has changed arrives as updates.
     func refreshCalls() async {
-        for chatId in self.watchedChats {
+        let chatIds = self.watchedChats
+        for chatId in chatIds {
             _ = try? await self.request { try await $0.closeChat(chatId: chatId) }
-            _ = await self.open(chatId)
         }
+        _ = await self.open(chatIds)
         try? await Task.sleep(for: .seconds(1))
+    }
+
+    /// All at the same time. Returns those that worked.
+    private func open(_ chatIds: [Int64]) async -> [Int64] {
+        return await withTaskGroup(of: Int64?.self) { group in
+            for chatId in chatIds {
+                group.addTask {
+                    return await self.open(chatId) ? chatId : nil
+                }
+            }
+            var opened: [Int64] = []
+            for await case let chatId? in group {
+                opened.append(chatId)
+            }
+            return opened
+        }
     }
 
     private func open(_ chatId: Int64) async -> Bool {
         do {
             // After a start, TDLib knows a chat only once it has been asked for or loaded.
-            _ = try await self.request { try await $0.getChat(chatId: chatId) }
+            let chat = try await self.request { try await $0.getChat(chatId: chatId) }
             try await self.request { try await $0.openChat(chatId: chatId) }
+            // The full description names the video chat. Otherwise TDLib waits a second before it asks for that itself.
+            switch chat.type {
+            case let .chatTypeSupergroup(group):
+                _ = try? await self.request { try await $0.getSupergroupFullInfo(supergroupId: group.supergroupId) }
+            case let .chatTypeBasicGroup(group):
+                _ = try? await self.request { try await $0.getBasicGroupFullInfo(basicGroupId: group.basicGroupId) }
+            default:
+                break
+            }
             return true
         } catch {
             return false
@@ -303,8 +340,8 @@ final class TelegramService {
             return []
         }
         var chatIds = Array(self.chatsWithCalls.prefix(Self.maximumWatchedChats))
-        if chatIds.count < Self.maximumWatchedChats, !self.isLoadingChats {
-            let latest = try? await self.request { try await $0.getChats(chatList: .chatListMain, limit: 100) }
+        if chatIds.count < Self.maximumWatchedChats, self.hasLatestChats {
+            let latest = try? await self.request { try await $0.getChats(chatList: .chatListMain, limit: 40) }
             for chatId in latest?.chatIds ?? [] where self.groups.contains(chatId) && !chatIds.contains(chatId) {
                 chatIds.append(chatId)
                 if chatIds.count == Self.maximumWatchedChats {
@@ -322,6 +359,20 @@ final class TelegramService {
         }
         self.chatsWithCalls = Array((new + self.chatsWithCalls).prefix(Self.maximumWatchedChats))
         UserDefaults.standard.set(self.chatsWithCalls.map { NSNumber(value: $0) }, forKey: Self.chatsWithCallsKey)
+    }
+
+    /// Keeps only chats with a video chat: there can be a thousand others, and all of them come in at the start.
+    private func update(_ videoChat: VideoChat, of chatId: Int64) {
+        let isKnown = self.videoChats[chatId] != nil
+        guard videoChat.groupCallId != 0 || isKnown else {
+            return
+        }
+        self.videoChats[chatId] = videoChat.groupCallId != 0 ? videoChat : nil
+        self.updateCalls()
+        if !self.hasLoggedFirstCall, !self.calls.isEmpty {
+            self.hasLoggedFirstCall = true
+            CallLog.shared.write(.telegram, String(format: "Found the first video chat after %.1f seconds.", ProcessInfo.processInfo.systemUptime - self.readyTime))
+        }
     }
 
     private func updateCalls() {

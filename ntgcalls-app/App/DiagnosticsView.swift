@@ -56,6 +56,7 @@ struct DiagnosticsView: View {
                 Row("Microphone", audio.input.isEmpty ? "none" : audio.input),
                 Row("Loudspeaker", audio.output.isEmpty ? "none" : audio.output),
                 Row("Sample rate", "\(audio.sampleRate) Hz"),
+                Row("Delivered every", "\(audio.delivery) ms"),
                 Row("Echo removal", audio.removesEcho ? "on" : "off"),
                 Row("Pieces recorded", "\(audio.pieces)"),
                 Row("Level (speak!)", "\(Int(audio.level * 100)) %"),
@@ -72,6 +73,7 @@ struct DiagnosticsView: View {
                 Row("Muted here", self.session.isMuted ? "yes" : "no"),
             ]),
             Block(title: "Video from the glasses", rows: [
+                Row("Asked for", "\(self.session.glasses.size.width) x \(self.session.glasses.size.height) at \(self.session.glasses.rate)"),
                 Row("Size", video.size),
                 Row("Pictures a second", String(format: "%.1f", video.arrived)),
                 Row("Longest pause", "\(video.longestGap) ms"),

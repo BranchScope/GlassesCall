@@ -1,9 +1,11 @@
+import AVFAudio
 import CoreMedia
 import CoreVideo
 import Foundation
 import MWDATCamera
 import MWDATCore
 import Observation
+import os
 import UIKit
 
 /// The camera of the Ray-Ban Meta glasses. Runs the whole path from "never linked" to "pictures are arriving": link in
@@ -29,12 +31,74 @@ final class GlassesCamera {
         }
     }
 
-    /// What is asked of the glasses. Bluetooth is the bottleneck. At 24 pictures a second they went down to 360 x 640 and
-    /// 15 pictures after half a minute, with a jam on the way that made the video fall behind. So ask only for what lasts:
-    /// 15 is the fewest they go down to by themselves, and this leaves more room for each picture.
-    static let width = 504
-    static let height = 896
-    static let framesPerSecond = 15
+    /// What is asked of the glasses. Not offered: 720 x 1280, which needs more than Bluetooth can carry.
+    enum Size: String, CaseIterable {
+        /// 504 x 896
+        case sharp
+        /// 360 x 640
+        case smooth
+
+        var width: Int { return self == .sharp ? 504 : 360 }
+        var height: Int { return self == .sharp ? 896 : 640 }
+        fileprivate var resolution: StreamingResolution { return self == .sharp ? .medium : .low }
+    }
+
+    /// Of the microphone inside the video stream.
+    enum SoundRate: Int, CaseIterable {
+        case rate48000 = 48000
+        case rate44100 = 44100
+        case rate16000 = 16000
+
+        fileprivate var sampleRate: AudioSampleRate {
+            switch self {
+            case .rate48000:
+                return .rate48000
+            case .rate44100:
+                return .rate44100
+            case .rate16000:
+                return .rate16000
+            }
+        }
+    }
+
+    /// All that Meta offers from 15 on.
+    private static let rates = [15, 24, 30]
+    /// Measured on an iPhone 16 Pro: with the sound of a call on the same Bluetooth connection, 504 x 896 at 24 pictures a
+    /// second (10.8 million pixels) broke down to 3.5 pictures after half a minute, and at 15 (6.8 million) it held.
+    private static let pixelsPerSecondWithSound = 7_000_000
+    /// Without sound there is more room. How much has not been measured, so this allows one step more.
+    private static let pixelsPerSecondAlone = 11_000_000
+
+    /// Used from the next start on, like everything here.
+    var size = Size(rawValue: UserDefaults.standard.string(forKey: "GlassesCamera.size") ?? "") ?? .sharp {
+        didSet {
+            UserDefaults.standard.set(self.size.rawValue, forKey: "GlassesCamera.size")
+        }
+    }
+    private var wantedRate = UserDefaults.standard.object(forKey: "GlassesCamera.rate") as? Int ?? 30 {
+        didSet {
+            UserDefaults.standard.set(self.wantedRate, forKey: "GlassesCamera.rate")
+        }
+    }
+    var isSharingBluetoothWithSound = true
+    /// nil leaves the microphone out of the video stream.
+    @ObservationIgnored var soundRate: SoundRate?
+
+    /// What Bluetooth can carry at the chosen size.
+    var possibleRates: [Int] {
+        let limit = self.isSharingBluetoothWithSound ? Self.pixelsPerSecondWithSound : Self.pixelsPerSecondAlone
+        return Self.rates.filter { self.size.width * self.size.height * $0 <= limit }
+    }
+
+    /// Pictures a second.
+    var rate: Int {
+        get {
+            return self.possibleRates.last { $0 <= self.wantedRate } ?? 15
+        }
+        set {
+            self.wantedRate = newValue
+        }
+    }
 
     private(set) var state: State = .off
 
@@ -43,6 +107,10 @@ final class GlassesCamera {
     @ObservationIgnored var frameHandler: (@Sendable (CVPixelBuffer, Double) -> Void)?
     /// The glasses are connected and about to film. Meta wants their sound to be ready before that.
     @ObservationIgnored var soundHandler: (@MainActor () async -> Void)?
+    /// The microphone inside the video stream. Called on any thread.
+    @ObservationIgnored var microphoneHandler: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    /// That microphone does not work. `soundRate` is nil from then on, and the stream starts again without it.
+    @ObservationIgnored var microphoneFailureHandler: (@MainActor () -> Void)?
 
     private static let wasLinkedKey = "GlassesCamera.wasLinked"
     private static let maximumRetries = 5
@@ -258,11 +326,31 @@ final class GlassesCamera {
             self.report(.connecting("Connecting to your glasses…"))
         }
         try Task.checkCancellation()
+        if self.soundRate != nil, !(await self.mayUseMicrophone()) {
+            try Task.checkCancellation()
+            self.giveUpMicrophone("Meta AI did not allow it.")
+        }
+        try Task.checkCancellation()
         await self.soundHandler?()
         try Task.checkCancellation()
 
-        let configuration = StreamConfiguration(videoCodec: .raw, resolution: .medium, frameRate: UInt(Self.framesPerSecond))
-        guard let camera = try SlowSteps.shared.run("opening the glasses' camera", { try session.addCamera(config: configuration) }) else {
+        let soundRate = self.soundRate
+        let sound = soundRate.map { ", with its microphone at \($0.rawValue) Hz in the video" } ?? ""
+        CallLog.shared.write(.glasses, "Asking the glasses for \(self.size.width) x \(self.size.height) at \(self.rate) pictures a second\(sound).")
+        let configuration = StreamConfiguration(
+            videoCodec: .raw,
+            audioCodec: soundRate.map { .pcm(sampleRate: $0.sampleRate, numberOfChannels: 1) },
+            resolution: self.size.resolution,
+            frameRate: UInt(self.rate)
+        )
+        let openedCamera: MWDATCamera.Camera?
+        do {
+            openedCamera = try SlowSteps.shared.run("opening the glasses' camera") { try session.addCamera(config: configuration) }
+        } catch where soundRate != nil {
+            self.giveUpMicrophone(error.localizedDescription)
+            throw StreamDropped(reason: error.localizedDescription)
+        }
+        guard let camera = openedCamera else {
             throw StreamDropped(reason: self.lastError ?? "The camera on the glasses is busy.")
         }
         self.camera = camera
@@ -282,9 +370,18 @@ final class GlassesCamera {
                 frameHandler?(pixelBuffer, CMSampleBufferGetPresentationTimeStamp(frame.sampleBuffer).seconds)
             }
         }.store(in: self.tokens)
+        let hasHeard = OSAllocatedUnfairLock(initialState: false)
+        if soundRate != nil {
+            let microphoneHandler = self.microphoneHandler
+            stream.audioFramePublisher.listen { frame in
+                hasHeard.withLock { $0 = true }
+                microphoneHandler?(frame.pcmBuffer)
+            }.store(in: self.tokens)
+        }
         SlowSteps.shared.run("starting the glasses' camera") { stream.start() }
 
         let startTime = ProcessInfo.processInfo.systemUptime
+        var streamingSince = 0.0
         var hasStreamed = false
         while true {
             let streamState = stream.state
@@ -292,6 +389,7 @@ final class GlassesCamera {
             case .streaming:
                 if !hasStreamed {
                     hasStreamed = true
+                    streamingSince = ProcessInfo.processInfo.systemUptime
                     onStreaming()
                 }
                 self.report(.streaming)
@@ -304,11 +402,45 @@ final class GlassesCamera {
             }
 
             let hasTimedOut = !hasStreamed && ProcessInfo.processInfo.systemUptime - startTime > 45
+            let isMissingSound = soundRate != nil && !hasHeard.withLock { $0 }
+            if isMissingSound, streamState == .streaming, ProcessInfo.processInfo.systemUptime - streamingSince > 8 {
+                self.giveUpMicrophone("No sound arrived.")
+                throw StreamDropped(reason: "Starting again without the microphone in the video.")
+            }
             if session.state == .stopped || (hasStreamed && streamState == .stopped) || hasTimedOut {
+                if isMissingSound {
+                    self.giveUpMicrophone(self.lastError ?? "The video did not start with it.")
+                }
                 throw StreamDropped(reason: self.lastError)
             }
             try await Task.sleep(for: .milliseconds(300))
         }
+    }
+
+    /// Only for the microphone inside the video stream. The one for calls works without asking Meta AI.
+    private func mayUseMicrophone() async -> Bool {
+        let wearables = Wearables.shared
+        do {
+            if try await wearables.checkPermissionStatus(.microphone) == .granted {
+                return true
+            }
+            guard !Task.isCancelled else {
+                return false
+            }
+            self.report(.connecting("Allow the microphone in Meta AI, then come back here."))
+            let isAllowed = try await wearables.requestPermission(.microphone) == .granted
+            self.report(.connecting("Connecting to your glasses…"))
+            return isAllowed
+        } catch {
+            CallLog.shared.write(.glasses, "Meta AI could not be asked for the microphone: \(error.localizedDescription)", level: .warning)
+            return false
+        }
+    }
+
+    private func giveUpMicrophone(_ reason: String) {
+        CallLog.shared.write(.glasses, "The microphone in the video does not work: \(reason) Using the glasses' voice microphone.", level: .warning)
+        self.soundRate = nil
+        self.microphoneFailureHandler?()
     }
 
     private struct StreamDropped: Error {

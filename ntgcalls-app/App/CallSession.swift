@@ -36,7 +36,11 @@ final class CallSession: Identifiable {
     private(set) var isMuted = true
     /// Telegram does not let us speak until an admin allows it.
     private(set) var isMutedByAdmin = false
+    /// The sound in use. Without the glasses' camera it is the iPhone's, unless something else is chosen.
     private(set) var microphone: CallAudio.Microphone = .phone
+    /// The sound to use while the glasses film.
+    private(set) var sound = CallAudio.Microphone(rawValue: UserDefaults.standard.string(forKey: "CallSession.sound") ?? "") ?? .bluetooth
+    private(set) var soundRate = GlassesCamera.SoundRate(rawValue: UserDefaults.standard.integer(forKey: "CallSession.soundRate")) ?? .rate48000
     /// Set only when it changes, so that the screen is not drawn again every second.
     private(set) var audioProblem: String?
     /// The glasses are wanted. Whether pictures are arriving is in `glasses.state`.
@@ -65,8 +69,8 @@ final class CallSession: Identifiable {
     @ObservationIgnored private var connectionState: NTGConnectionState = .connecting
     @ObservationIgnored private var isSendingVideo = false
     @ObservationIgnored private var isRejoining = false
-    /// Turning on the glasses switches sound and microphone to them, until the iPhone is chosen by hand.
-    @ObservationIgnored private var soundFollowsGlasses = true
+    /// The glasses could not send their microphone with the video. Until it is chosen again, the one for calls takes over.
+    @ObservationIgnored private var hasStreamSoundFailed = false
     @ObservationIgnored private var mustUnmuteForGlasses = false
     /// Nobody pressed the microphone button since the glasses turned the microphone on.
     @ObservationIgnored private var wasUnmutedByGlasses = false
@@ -147,6 +151,13 @@ final class CallSession: Identifiable {
         glasses.soundHandler = { [weak self] in
             await self?.prepareGlassesSound()
         }
+        glasses.microphoneHandler = { buffer in
+            audio.receive(buffer)
+        }
+        glasses.microphoneFailureHandler = { [weak self] in
+            self?.hasStreamSoundFailed = true
+            self?.updateGlasses()
+        }
 
         let sender = LatestPictureQueue(label: "glasses-to-call") { picture in
             let start = ProcessInfo.processInfo.systemUptime
@@ -172,6 +183,7 @@ final class CallSession: Identifiable {
                 self?.handle(participant)
             }
         }
+        self.updateGlasses()
     }
 
     // MARK: - Joining and leaving
@@ -289,6 +301,8 @@ final class CallSession: Identifiable {
         self.glasses.stop()
         self.glasses.frameHandler = nil
         self.glasses.soundHandler = nil
+        self.glasses.microphoneHandler = nil
+        self.glasses.microphoneFailureHandler = nil
         self.telegram.callHandler = nil
         self.telegram.participantHandler = nil
         self.audio.stop()
@@ -328,17 +342,18 @@ final class CallSession: Identifiable {
 
     /// Runs each time before the glasses begin to film, also after an interruption.
     private func prepareGlassesSound() async {
-        guard self.isCameraOn, self.soundFollowsGlasses else {
+        guard self.isCameraOn else {
             return
         }
-        if self.microphone != .bluetooth {
-            self.microphone = await self.audio.use(.bluetooth)
+        if self.microphone != self.glassesSound {
+            self.microphone = await self.audio.use(self.glassesSound)
             if self.microphone == .bluetooth {
                 // Meta's advice: give the connection time to settle.
                 try? await Task.sleep(for: .seconds(2))
             }
         }
-        guard self.mustUnmuteForGlasses, self.isCameraOn, self.microphone == .bluetooth else {
+        // Not the iPhone's microphone: it would be on without anybody asking for it.
+        guard self.mustUnmuteForGlasses, self.isCameraOn, self.microphone == .bluetooth || self.microphone == .stream else {
             return
         }
         self.mustUnmuteForGlasses = false
@@ -360,18 +375,55 @@ final class CallSession: Identifiable {
             try? await self.setMuted(true)
         }
         self.wasUnmutedByGlasses = false
-        if self.soundFollowsGlasses, self.microphone == .bluetooth {
+        if self.microphone != .phone {
             self.microphone = await self.audio.use(.phone)
         }
     }
 
-    func use(_ microphone: CallAudio.Microphone) async {
-        self.soundFollowsGlasses = microphone == .bluetooth
-        if self.isCameraOn, microphone == .bluetooth {
+    private var glassesSound: CallAudio.Microphone {
+        return self.sound == .stream && self.hasStreamSoundFailed ? .bluetooth : self.sound
+    }
+
+    /// What the glasses can send depends on what else goes over Bluetooth.
+    private func updateGlasses() {
+        self.glasses.soundRate = self.glassesSound == .stream ? self.soundRate : nil
+        self.glasses.isSharingBluetoothWithSound = self.glassesSound != .phone
+    }
+
+    func use(_ sound: CallAudio.Microphone) async {
+        self.sound = sound
+        UserDefaults.standard.set(sound.rawValue, forKey: "CallSession.sound")
+        self.hasStreamSoundFailed = false
+        self.updateGlasses()
+        if self.isCameraOn {
             // Meta wants the sound to be ready before the camera starts. prepareGlassesSound sees to that.
             self.glasses.start()
         } else {
-            self.microphone = await self.audio.use(microphone)
+            self.microphone = await self.audio.use(sound == .stream ? .phone : sound)
+        }
+    }
+
+    func use(_ soundRate: GlassesCamera.SoundRate) {
+        self.soundRate = soundRate
+        UserDefaults.standard.set(soundRate.rawValue, forKey: "CallSession.soundRate")
+        self.hasStreamSoundFailed = false
+        self.updateGlasses()
+        self.restartGlasses()
+    }
+
+    func use(_ size: GlassesCamera.Size) {
+        self.glasses.size = size
+        self.restartGlasses()
+    }
+
+    func use(rate: Int) {
+        self.glasses.rate = rate
+        self.restartGlasses()
+    }
+
+    private func restartGlasses() {
+        if self.isCameraOn {
+            self.glasses.start()
         }
     }
 
@@ -387,6 +439,8 @@ final class CallSession: Identifiable {
             CallLog.shared.write(.glasses, "You turned the glasses on.")
             self.isCameraOn = true
             self.mustUnmuteForGlasses = true
+            self.hasStreamSoundFailed = false
+            self.updateGlasses()
             self.videoStatistics.start()
             self.glasses.start()
         }
@@ -413,7 +467,8 @@ final class CallSession: Identifiable {
         self.videoGate.isOpen = false
         do {
             try await self.onEngine {
-                try $0.setVideo(enabled: isEnabled, width: GlassesCamera.width, height: GlassesCamera.height, framesPerSecond: GlassesCamera.framesPerSecond)
+                // The most that can come. ntgcalls takes the pictures as they are, so a new choice needs no change here.
+                try $0.setVideo(enabled: isEnabled, width: GlassesCamera.Size.sharp.width, height: GlassesCamera.Size.sharp.height, framesPerSecond: 30)
             }
             // Pressed again in the meantime?
             guard self.isSendingVideo == isEnabled else {

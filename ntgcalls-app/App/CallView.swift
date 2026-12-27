@@ -236,14 +236,36 @@ struct CallView: View {
 
     private var settingsMenu: some View {
         Menu {
-            Picker("Microphone and sound", selection: Binding(get: { self.session.microphone }, set: { microphone in
+            Picker("Sound", selection: Binding(get: { self.session.sound }, set: { sound in
                 Task {
-                    await self.session.use(microphone)
+                    await self.session.use(sound)
                 }
             })) {
-                Label("iPhone sound", systemImage: "iphone").tag(CallAudio.Microphone.phone)
-                Label("Glasses or headset sound", systemImage: "headphones").tag(CallAudio.Microphone.bluetooth)
+                Text("Glasses, voice (16 kHz)").tag(CallAudio.Microphone.bluetooth)
+                Text("Glasses, studio (up to 48 kHz, test)").tag(CallAudio.Microphone.stream)
+                Text("iPhone microphone, glasses' loudspeaker").tag(CallAudio.Microphone.phoneWithHeadset)
+                Text("iPhone, most room for the video").tag(CallAudio.Microphone.phone)
             }
+            .pickerStyle(.menu)
+            if self.session.sound == .stream {
+                Picker("Studio quality", selection: Binding(get: { self.session.soundRate }, set: { self.session.use($0) })) {
+                    Text("48 kHz").tag(GlassesCamera.SoundRate.rate48000)
+                    Text("44.1 kHz").tag(GlassesCamera.SoundRate.rate44100)
+                    Text("16 kHz, least Bluetooth").tag(GlassesCamera.SoundRate.rate16000)
+                }
+                .pickerStyle(.menu)
+            }
+            Picker("Picture", selection: Binding(get: { self.session.glasses.size }, set: { self.session.use($0) })) {
+                Text("Sharper, 504 x 896").tag(GlassesCamera.Size.sharp)
+                Text("Smoother, 360 x 640").tag(GlassesCamera.Size.smooth)
+            }
+            .pickerStyle(.menu)
+            Picker("Pictures a second", selection: Binding(get: { self.session.glasses.rate }, set: { self.session.use(rate: $0) })) {
+                ForEach(self.session.glasses.possibleRates, id: \.self) { rate in
+                    Text("\(rate)").tag(rate)
+                }
+            }
+            .pickerStyle(.menu)
         } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.title2)
@@ -252,7 +274,7 @@ struct CallView: View {
                 .foregroundStyle(.white)
         }
         .disabled(self.session.phase != .connected)
-        .accessibilityLabel("Choose microphone and loudspeaker")
+        .accessibilityLabel("Sound and video settings")
     }
 
     private func control(_ image: String, label: String, isOn: Bool, action: @escaping () async -> Void) -> some View {
