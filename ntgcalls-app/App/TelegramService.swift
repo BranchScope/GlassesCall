@@ -37,7 +37,10 @@ struct Participant: Identifiable, Equatable {
     let id: Int64
     let isMe: Bool
     let isMuted: Bool
+    let canUnmuteSelf: Bool
     let isSpeaking: Bool
+    /// The number under which Telegram expects this person's sound.
+    let audioSource: Int
     let camera: RemoteVideo?
     let screen: RemoteVideo?
     /// Telegram reports people who leave as participants without a place in the list.
@@ -352,7 +355,9 @@ final class TelegramService {
             id: id,
             isMe: value.isCurrentUser,
             isMuted: value.isMutedForAllUsers || value.isMutedForCurrentUser,
+            canUnmuteSelf: value.canUnmuteSelf,
             isSpeaking: value.isSpeaking,
+            audioSource: value.audioSourceId,
             camera: Self.video(value.videoInfo),
             screen: Self.video(value.screenSharingVideoInfo),
             hasLeft: value.order.isEmpty

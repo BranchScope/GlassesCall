@@ -35,6 +35,9 @@ __attribute__((visibility("default")))
 /// `source` is what `addIncomingVideo` returned. `rotation` is in degrees, clockwise.
 @property (atomic, copy, nullable) void (^videoHandler)(uint32_t source, CVPixelBufferRef pixelBuffer, NSInteger rotation);
 
+/// Everything ntgcalls has to say, and the warnings of WebRTC. Called on a background thread.
++ (void)setLogHandler:(void (^)(NSString *line))handler;
+
 /// Returns what Telegram needs to let us in.
 - (nullable NSString *)createCallAndReturnError:(NSError **)error NS_SWIFT_NAME(createCall());
 /// Like `createCall`, for a call that Telegram has dropped us from.
@@ -50,7 +53,7 @@ __attribute__((visibility("default")))
         framesPerSecond:(NSInteger)framesPerSecond
                   error:(NSError **)error NS_SWIFT_NAME(setVideo(enabled:width:height:framesPerSecond:));
 
-- (void)sendAudio:(NSData *)samples;
+- (BOOL)sendAudio:(NSData *)samples error:(NSError **)error NS_SWIFT_NAME(sendAudio(_:));
 /// Takes 420v, 420f and BGRA.
 - (void)sendVideo:(CVPixelBufferRef)pixelBuffer;
 

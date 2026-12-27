@@ -2,7 +2,7 @@
 
 A small iPhone app that joins Telegram group video chats with your Ray-Ban Meta glasses as the camera. You log in with your own account, pick a video chat and join it as yourself. The Telegram app is not changed and not needed.
 
-> **Status:** not yet tried on a phone, in a call or with glasses. What GitHub checks is that everything compiles.
+> **Status:** tried on an iPhone: the app runs and the video from the glasses arrives, also with the app in the background. The microphone did not work in the first version; the fix has not been tried yet.
 
 ## What you need
 
@@ -25,12 +25,17 @@ A small iPhone app that joins Telegram group video chats with your Ray-Ban Meta 
 
 The others see your video once the picture from the glasses arrives.
 
+The call uses the iPhone's microphone and loudspeaker. The phone button switches to the glasses or a headset; sound and video then share the Bluetooth connection.
+
+## When something does not work
+
+In a call, press the stethoscope at the top right. It follows the sound from the microphone through ntgcalls to Telegram, so you can see where it stops. **Share the log** gives the details; it has no names, messages or keys.
+
 ## Limits
 
 - Group video chats only. One-to-one calls and starting a video chat are not there yet.
 - You cannot be in the same video chat with the Telegram app at the same time with the same account.
 - Live streams, and chats so large that you may only listen, do not work.
-- Keep the app on screen while the glasses are filming. Meta's SDK stops the video in the background.
 - Video from the glasses comes over Bluetooth, at up to 504 x 896 and 24 frames per second.
 
 ## How it works

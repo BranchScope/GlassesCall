@@ -110,6 +110,7 @@ final class GlassesCamera {
 
     private func report(_ state: State) {
         if !Task.isCancelled, self.state != state {
+            CallLog.shared.write("glasses: \(state)")
             self.state = state
         }
     }

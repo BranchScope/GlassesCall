@@ -213,6 +213,18 @@ namespace {
     return self;
 }
 
++ (void)setLogHandler:(void (^)(NSString *))handler {
+    using ntgcalls::utils::LogSink;
+    LogSink::set_min_level(LogSink::Source::Self, LogSink::Level::Info);
+    LogSink::set_min_level(LogSink::Source::WebRTC, LogSink::Level::Warning);
+    void (^copy)(NSString *) = [handler copy];
+    LogSink::register_logger([copy](const LogSink::LogMessage& message) {
+        @autoreleasepool {
+            copy([NSString stringWithFormat:@"%s:%u %@", message.file.c_str(), message.line, [NSString stringWithUTF8String:message.message.c_str()] ?: @""]);
+        }
+    });
+}
+
 - (nullable NSString *)createCallAndReturnError:(NSError **)error {
     std::string payload;
     const BOOL created = attempt(error, [&] {
@@ -263,9 +275,9 @@ namespace {
     });
 }
 
-- (void)sendAudio:(NSData *)samples {
+- (BOOL)sendAudio:(NSData *)samples error:(NSError **)error {
     const auto* start = static_cast<const uint8_t*>(samples.bytes);
-    attempt(nil, [&] {
+    return attempt(error, [&] {
         _calls->send_external_frame(kCallId, StreamManager::Device::Microphone, bytes::binary(start, start + samples.length), frame_data(0, 0, wrtc::models::Codec::PCM));
     });
 }

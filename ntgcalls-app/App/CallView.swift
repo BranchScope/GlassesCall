@@ -1,9 +1,10 @@
-import AVKit
 import SwiftUI
 
 struct CallView: View {
     let session: CallSession
     let close: () -> Void
+
+    @State private var isShowingDiagnostics = false
 
     var body: some View {
         @Bindable var session = self.session
@@ -30,6 +31,9 @@ struct CallView: View {
             if phase == .ended(nil) {
                 self.close()
             }
+        }
+        .sheet(isPresented: self.$isShowingDiagnostics) {
+            DiagnosticsView(session: session)
         }
         .alert("Call ended", isPresented: .constant(self.endReason != nil)) {
             Button("OK", action: self.close)
@@ -69,8 +73,34 @@ struct CallView: View {
             }
             .font(.subheadline)
             .foregroundStyle(.secondary)
+            if let warning = self.warning {
+                Text(warning)
+                    .font(.subheadline)
+                    .foregroundStyle(.yellow)
+                    .multilineTextAlignment(.center)
+            }
         }
         .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 44)
+        .overlay(alignment: .topTrailing) {
+            Button {
+                self.isShowingDiagnostics = true
+            } label: {
+                Image(systemName: "stethoscope")
+                    .font(.title3)
+                    .frame(width: 44, height: 44)
+                    .foregroundStyle(.white)
+            }
+            .accessibilityLabel("Diagnostics")
+        }
+    }
+
+    private var warning: String? {
+        if self.session.isMutedByAdmin {
+            return "An admin has muted you."
+        }
+        return self.session.audioStatus.problem.map { "Microphone: \($0)" }
     }
 
     private var pictures: some View {
@@ -174,10 +204,7 @@ struct CallView: View {
             self.control("eyeglasses", label: self.session.isCameraOn ? "Stop glasses" : "Use glasses", isOn: self.session.isCameraOn) {
                 await self.session.toggleCamera()
             }
-            AudioRouteButton()
-                .frame(width: 56, height: 56)
-                .background(Color.white.opacity(0.12), in: Circle())
-                .accessibilityLabel("Choose loudspeaker or headset")
+            self.microphoneMenu
             Button {
                 Task {
                     await self.session.leave()
@@ -191,6 +218,27 @@ struct CallView: View {
             }
             .accessibilityLabel("Leave")
         }
+    }
+
+    private var microphoneMenu: some View {
+        Menu {
+            Picker("Microphone and sound", selection: Binding(get: { self.session.microphone }, set: { microphone in
+                Task {
+                    await self.session.use(microphone)
+                }
+            })) {
+                Label("iPhone", systemImage: "iphone").tag(CallAudio.Microphone.phone)
+                Label("Glasses or headset", systemImage: "headphones").tag(CallAudio.Microphone.bluetooth)
+            }
+        } label: {
+            Image(systemName: self.session.microphone == .phone ? "iphone" : "headphones")
+                .font(.title2)
+                .frame(width: 56, height: 56)
+                .background(Color.white.opacity(0.12), in: Circle())
+                .foregroundStyle(.white)
+        }
+        .disabled(self.session.phase != .connected)
+        .accessibilityLabel("Choose the microphone")
     }
 
     private func control(_ image: String, label: String, isOn: Bool, action: @escaping () async -> Void) -> some View {
@@ -208,15 +256,4 @@ struct CallView: View {
         .disabled(self.session.phase != .connected)
         .accessibilityLabel(label)
     }
-}
-
-private struct AudioRouteButton: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        let view = AVRoutePickerView()
-        view.tintColor = .white
-        view.activeTintColor = .white
-        return view
-    }
-
-    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 }

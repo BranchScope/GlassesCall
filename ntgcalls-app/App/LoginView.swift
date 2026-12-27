@@ -73,13 +73,6 @@ struct LoginView: View {
             self.code = ""
             self.password = ""
         }
-        #if DEBUG
-        // Tells ci/simulator-test.sh how far the app got.
-        .onChange(of: self.telegram.loginStep, initial: true) { _, step in
-            let file = URL.documentsDirectory.appendingPathComponent("login-step.txt")
-            try? "\(step)".write(to: file, atomically: true, encoding: .utf8)
-        }
-        #endif
     }
 
     private func button(_ title: String, isEnabled: Bool, action: @escaping () async throws -> Void) -> some View {

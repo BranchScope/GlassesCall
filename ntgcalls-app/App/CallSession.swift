@@ -33,6 +33,10 @@ final class CallSession: Identifiable {
 
     private(set) var phase: Phase = .joining
     private(set) var isMuted = false
+    /// Telegram does not let us speak until an admin allows it.
+    private(set) var isMutedByAdmin = false
+    private(set) var microphone: CallAudio.Microphone = .phone
+    private(set) var audioStatus = CallAudio.Status()
     /// The glasses are wanted. Whether pictures are arriving is in `glasses.state`.
     private(set) var isCameraOn = false
     private(set) var participants: [Int64: Participant] = [:]
@@ -41,6 +45,8 @@ final class CallSession: Identifiable {
     var problem: String?
 
     @ObservationIgnored let glassesFeed = VideoFeed()
+    @ObservationIgnored let traffic = Traffic()
+    @ObservationIgnored private(set) var audioSource = 0
 
     @ObservationIgnored private let telegram: TelegramService
     @ObservationIgnored private let engine = NTGCallEngine()
@@ -59,8 +65,13 @@ final class CallSession: Identifiable {
         let audio = self.audio
         let feeds = self.feeds
         let glassesFeed = self.glassesFeed
+        let traffic = self.traffic
 
+        NTGCallEngine.setLogHandler { line in
+            CallLog.shared.write("ntgcalls: \(line)")
+        }
         engine.audioHandler = { samples in
+            traffic.countReceived()
             audio.play(samples)
         }
         engine.videoHandler = { source, pixelBuffer, rotation in
@@ -72,11 +83,22 @@ final class CallSession: Identifiable {
             }
         }
         audio.captureHandler = { samples in
-            engine.sendAudio(samples)
+            do {
+                try engine.sendAudio(samples)
+                traffic.countSent()
+            } catch {
+                traffic.countRefused(error.localizedDescription)
+            }
+        }
+        audio.statusHandler = { [weak self] status in
+            MainActor.assumeIsolated {
+                self?.audioStatus = status
+            }
         }
         glasses.frameHandler = { pixelBuffer in
             glassesFeed.show(pixelBuffer)
             engine.sendVideo(pixelBuffer)
+            traffic.countPicture()
         }
         telegram.callHandler = { [weak self] id, state in
             if id == call.groupCallId {
@@ -106,7 +128,7 @@ final class CallSession: Identifiable {
             }
 
             try await self.connect(payload: self.engine.createCall())
-            try self.audio.start()
+            self.audio.start()
             UIApplication.shared.isIdleTimerDisabled = true
 
             guard try await self.waitForConnection() else {
@@ -134,6 +156,7 @@ final class CallSession: Identifiable {
         else {
             throw CallError(errorDescription: "ntgcalls sent an unexpected answer.")
         }
+        self.audioSource = audioSource
         let response = try await self.telegram.join(self.call.groupCallId, payload: payload, audioSource: audioSource, isMuted: self.isMuted, isVideoEnabled: self.isSendingVideo)
         if let answer = try? JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any], answer["stream"] != nil {
             throw CallError(errorDescription: "This video chat is so large that you can only listen. Ask an admin to let you speak.")
@@ -180,6 +203,11 @@ final class CallSession: Identifiable {
 
     func toggleMute() async {
         guard let me = self.participants.values.first(where: { $0.isMe }) else {
+            self.problem = "Telegram has not put you in the call's list yet. Try again in a moment."
+            return
+        }
+        if self.isMutedByAdmin {
+            self.problem = "An admin has muted you. Ask them to let you speak."
             return
         }
         let isMuted = !self.isMuted
@@ -189,6 +217,19 @@ final class CallSession: Identifiable {
             self.isMuted = isMuted
         } catch {
             self.problem = error.localizedDescription
+        }
+    }
+
+    func use(_ microphone: CallAudio.Microphone) async {
+        self.microphone = microphone
+        self.audio.use(microphone)
+        if self.isCameraOn, microphone == .bluetooth {
+            // Meta wants the headset connection to be ready before the camera starts.
+            self.glasses.stop()
+            try? await Task.sleep(for: .seconds(2))
+            if self.isCameraOn, self.phase == .connected {
+                self.glasses.start()
+            }
         }
     }
 
@@ -225,6 +266,7 @@ final class CallSession: Identifiable {
     // MARK: - News from the call
 
     private func handle(_ state: NTGConnectionState) {
+        CallLog.shared.write("call: connection state \(state.rawValue)")
         self.connectionState = state
         guard self.phase == .connected || self.phase == .reconnecting, !self.isRejoining else {
             return
@@ -281,6 +323,9 @@ final class CallSession: Identifiable {
             return
         }
         self.participants[participant.id] = participant
+        if participant.isMe {
+            self.follow(participant)
+        }
         if self.names[participant.id] == nil {
             self.names[participant.id] = ""
             Task {
@@ -288,6 +333,16 @@ final class CallSession: Identifiable {
             }
         }
         self.updatePictures(participant)
+    }
+
+    /// Telegram has the last word on whether we are muted.
+    private func follow(_ me: Participant) {
+        CallLog.shared.write("telegram: muted \(me.isMuted), may unmute \(me.canUnmuteSelf), sound source matches \(me.audioSource == self.audioSource)")
+        self.isMutedByAdmin = me.isMuted && !me.canUnmuteSelf
+        if self.isMuted != me.isMuted {
+            self.isMuted = me.isMuted
+            self.engine.setMuted(me.isMuted)
+        }
     }
 
     private func updatePictures(_ participant: Participant) {
@@ -317,6 +372,49 @@ final class CallSession: Identifiable {
             self.feeds.remove(picture.feed)
         }
         self.pictures.removeAll(where: shouldRemove)
+    }
+}
+
+/// Counts what passes between the app and ntgcalls.
+final class Traffic: @unchecked Sendable {
+    struct Reading {
+        var sent = 0
+        var refused = 0
+        var received = 0
+        var pictures = 0
+        var error: String?
+    }
+
+    private let lock = NSLock()
+    private var reading = Reading()
+
+    func countSent() {
+        self.lock.withLock { self.reading.sent += 1 }
+    }
+
+    func countRefused(_ error: String) {
+        let isNew = self.lock.withLock {
+            self.reading.refused += 1
+            defer {
+                self.reading.error = error
+            }
+            return self.reading.error != error
+        }
+        if isNew {
+            CallLog.shared.write("ntgcalls refuses sound: \(error)")
+        }
+    }
+
+    func countReceived() {
+        self.lock.withLock { self.reading.received += 1 }
+    }
+
+    func countPicture() {
+        self.lock.withLock { self.reading.pictures += 1 }
+    }
+
+    func read() -> Reading {
+        return self.lock.withLock { self.reading }
     }
 }
 

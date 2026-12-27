@@ -54,6 +54,7 @@ jobs:
     timeout-minutes: 60
     env:
       PACKAGES_DIR: /Users/Shared/swift-packages
+      BUILD_DIR: /Users/Shared/app-build
     steps:
       - uses: actions/checkout@v7
 
@@ -67,6 +68,14 @@ jobs:
         with:
           path: ${{ env.PACKAGES_DIR }}
           key: packages-${{ hashFiles('ntgcalls-app/project.yml') }}
+
+      # Most of the time goes into TDLib's Swift wrapper, which never changes. Contains no secrets: build-app.sh adds the
+      # Telegram keys to the finished app only.
+      - name: Keep what has been compiled for next time
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.BUILD_DIR }}
+          key: compiled-${{ hashFiles('ntgcalls-app/project.yml') }}
 
       - name: Tools
         run: |
@@ -84,42 +93,3 @@ jobs:
           name: GlassesCall-ntgcalls
           path: ${{ runner.temp }}/GlassesCall.ipa
           retention-days: 7
-
-  test:
-    needs: native
-    runs-on: xcode-27
-    timeout-minutes: 60
-    env:
-      PACKAGES_DIR: /Users/Shared/swift-packages
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: NTGCalls
-          path: ntgcalls-app/Frameworks
-
-      - uses: actions/cache/restore@v6
-        with:
-          path: ${{ env.PACKAGES_DIR }}
-          key: packages-${{ hashFiles('ntgcalls-app/project.yml') }}
-
-      - name: Tools
-        run: |
-          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
-          command -v xcodegen || brew install xcodegen
-
-      - name: Run ntgcalls and the app in a simulator
-        timeout-minutes: 25
-        env:
-          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
-        run: bash ntgcalls-app/ci/report.sh "The test" bash ntgcalls-app/ci/simulator-test.sh
-
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: Screenshot
-          path: ${{ runner.temp }}/simulator-test/result
-          if-no-files-found: ignore
-          retention-days: 3

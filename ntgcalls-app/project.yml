@@ -35,17 +35,15 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
-        # From the secrets on GitHub.
-        TELEGRAM_API_ID: ""
-        TELEGRAM_API_HASH: ""
     info:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Glasses Call
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        TelegramApiId: $(TELEGRAM_API_ID)
-        TelegramApiHash: $(TELEGRAM_API_HASH)
+        # ci/build-app.sh fills these in from the secrets on GitHub.
+        TelegramApiId: ""
+        TelegramApiHash: ""
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
