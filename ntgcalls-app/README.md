@@ -1,0 +1,45 @@
+# Glasses Call (ntgcalls app)
+
+A small iPhone app that joins Telegram group video chats with your Ray-Ban Meta glasses as the camera. You log in with your own account, pick a video chat and join it as yourself. The Telegram app is not changed and not needed.
+
+> **Status:** not yet tried on a phone, in a call or with glasses. What GitHub checks is that everything compiles.
+
+## What you need
+
+- An iPhone with iOS 17.2 or later, and a PC or Mac with a cable
+- Ray-Ban Meta glasses on software V130 or later, and the Meta AI app V302 or later
+- An Apple account; the free kind is enough
+- A verified Meta developer account with Developer Mode on, see step 2 of [the main guide](../README.md#2-meta)
+
+## Get the app
+
+1. Open **Actions > Build ntgcalls app** on GitHub and pick the latest green run. A push that changes this folder starts one by itself; **Run workflow** starts one by hand.
+2. Download **GlassesCall-ntgcalls** at the bottom of the page and unzip it to get `GlassesCall.ipa`. Then delete it from GitHub: it contains your Telegram `api_id` and `api_hash`, and in a public repository others can download it.
+3. Install it with Sideloadly, see step 4 of [the main guide](../README.md#4-install). With a free Apple account you have to do this again every 7 days.
+
+## Use it
+
+1. Log in with your phone number. Telegram sends the code to your other Telegram app. The login stays on the phone; type it only into the app.
+2. Pick a video chat. The list shows the groups and channels where one is open. Pull down to refresh.
+3. Press the glasses button. The first time, Meta AI opens twice, once to link the app and once to allow the camera. Come back each time.
+
+The others see your video once the picture from the glasses arrives.
+
+## Limits
+
+- Group video chats only. One-to-one calls and starting a video chat are not there yet.
+- You cannot be in the same video chat with the Telegram app at the same time with the same account.
+- Live streams, and chats so large that you may only listen, do not work.
+- Keep the app on screen while the glasses are filming. Meta's SDK stops the video in the background.
+- Video from the glasses comes over Bluetooth, at up to 504 x 896 and 24 frames per second.
+
+## How it works
+
+| Path | What it is |
+| --- | --- |
+| `App` | The app: TDLib for login and signalling, the glasses, sound, screens |
+| `native` | ntgcalls for iPhone, which its authors do not offer. `build.sh` downloads ntgcalls, WebRTC and FFmpeg, applies `patches` and adds `src` |
+| `native/src/NTGCallEngine.mm` | The bridge between Swift and ntgcalls |
+| `ci` | What GitHub runs |
+
+ntgcalls is by the [pytgcalls](https://github.com/pytgcalls/ntgcalls) project, under the LGPL 3.0. If you give the app to others, that license applies, and so do Telegram's rules for apps that use its API.
