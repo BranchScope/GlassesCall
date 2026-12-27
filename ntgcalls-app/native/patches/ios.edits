@@ -79,3 +79,21 @@ The few places in ntgcalls that assume a computer whenever it is not Android.
         getrusage(RUSAGE_SELF, &usage);
         const clock_t now
 === END
+
+=== FILE wrtc/include/wrtc/interfaces/media/audio_device_module.hpp
+=== FIND
+        int32_t EnableBuiltInNS(bool enable) override;
+=== REPLACE
+        int32_t EnableBuiltInNS(bool enable) override;
+
+#ifdef IS_IOS
+        // WebRTC asks these on iPhone only. There is no device behind this module, so there is nothing to tell.
+        int GetPlayoutAudioParameters(webrtc::AudioParameters*) const override {
+            return -1;
+        }
+
+        int GetRecordAudioParameters(webrtc::AudioParameters*) const override {
+            return -1;
+        }
+#endif
+=== END

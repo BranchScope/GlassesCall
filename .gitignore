@@ -1,1 +1,4 @@
 *.ipa
+ntgcalls-app/Frameworks/
+ntgcalls-app/GlassesCall.xcodeproj/
+ntgcalls-app/App/Info.plist

@@ -10,6 +10,12 @@ LOG="$(mktemp)"
 
 "$@" 2>&1 | tee "$LOG"
 STATUS=${PIPESTATUS[0]}
+# The summary is public, and GitHub is only known to hide secrets in the log.
+for secret in "${TELEGRAM_API_ID:-}" "${TELEGRAM_API_HASH:-}"; do
+    if [ -n "$secret" ]; then
+        sed -i '' "s/$secret/***/g" "$LOG"
+    fi
+done
 if [ "$STATUS" -ne 0 ]; then
     {
         echo "## $TITLE failed"

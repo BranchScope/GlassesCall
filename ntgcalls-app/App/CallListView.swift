@@ -1,0 +1,61 @@
+import SwiftUI
+
+struct CallListView: View {
+    let telegram: TelegramService
+    let glasses: GlassesCamera
+
+    @State private var session: CallSession?
+    @State private var isConfirmingLogOut = false
+
+    var body: some View {
+        NavigationStack {
+            List(self.telegram.calls) { call in
+                Button {
+                    self.session = CallSession(call: call, telegram: self.telegram, glasses: self.glasses)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(call.title)
+                            .foregroundStyle(.primary)
+                        Text(call.hasParticipants ? "Video chat in progress" : "Nobody is there yet")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .overlay {
+                if self.telegram.calls.isEmpty {
+                    if self.telegram.isLoadingChats {
+                        ProgressView()
+                    } else {
+                        ContentUnavailableView(
+                            "No video chats",
+                            systemImage: "video.slash",
+                            description: Text("When a video chat starts in one of your groups or channels, it appears here.")
+                        )
+                    }
+                }
+            }
+            .refreshable {
+                await self.telegram.loadChats()
+            }
+            .navigationTitle("Video chats")
+            .toolbar {
+                Button("Log out") {
+                    self.isConfirmingLogOut = true
+                }
+            }
+            .confirmationDialog("Log out of Telegram in this app?", isPresented: self.$isConfirmingLogOut, titleVisibility: .visible) {
+                Button("Log out", role: .destructive) {
+                    Task {
+                        try? await self.telegram.logOut()
+                    }
+                }
+            }
+        }
+        .fullScreenCover(item: self.$session) { session in
+            CallView(session: session) {
+                self.session = nil
+            }
+        }
+    }
+}

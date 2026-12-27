@@ -47,3 +47,40 @@ jobs:
           name: NTGCalls
           path: ${{ runner.temp }}/native-output
           retention-days: 3
+
+  app:
+    needs: native
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      PACKAGES_DIR: /Users/Shared/swift-packages
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: NTGCalls
+          path: ntgcalls-app/Frameworks
+
+      - name: Keep the downloaded packages for next time
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.PACKAGES_DIR }}
+          key: packages-${{ hashFiles('ntgcalls-app/project.yml') }}
+
+      - name: Tools
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          command -v xcodegen || brew install xcodegen
+
+      - name: Build the app
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: bash ntgcalls-app/ci/report.sh "The app" bash ntgcalls-app/ci/build-app.sh "$RUNNER_TEMP/GlassesCall.ipa"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GlassesCall-ntgcalls
+          path: ${{ runner.temp }}/GlassesCall.ipa
+          retention-days: 7
