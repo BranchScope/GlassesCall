@@ -187,7 +187,11 @@ final class CameraMixer: @unchecked Sendable {
             return
         }
         let canvas = CGRect(origin: .zero, size: storage.size)
-        let margin = (canvas.width * 0.03).rounded()
+        // A phone that shows the video on its whole screen cuts off the sides, since screens are narrower, up to 9:20. Its
+        // clock and buttons cover the top. The small picture stays clear of both.
+        let cutOff = max(0, (canvas.width - canvas.height * 9 / 20) / 2)
+        let sideMargin = (cutOff + canvas.width * 0.03).rounded()
+        let topMargin = (canvas.height * 0.15).rounded()
         let border: CGFloat = 3
 
         var image = Self.place(CIImage(cvPixelBuffer: large.pixelBuffer), in: canvas).composited(over: CIImage(color: .black).cropped(to: canvas))
@@ -197,7 +201,7 @@ final class CameraMixer: @unchecked Sendable {
         let isUpright = smallImage.extent.height >= smallImage.extent.width
         let width = (canvas.width * (isUpright ? 0.3 : 0.45)).rounded()
         let height = (width * smallImage.extent.height / max(smallImage.extent.width, 1)).rounded()
-        let frame = CGRect(x: canvas.maxX - margin - width, y: canvas.maxY - margin - height, width: width, height: height)
+        let frame = CGRect(x: canvas.maxX - sideMargin - width, y: canvas.maxY - topMargin - height, width: width, height: height)
         image = CIImage(color: .white).cropped(to: frame.insetBy(dx: -border, dy: -border)).composited(over: image)
         image = Self.place(smallImage, in: frame).composited(over: image)
 

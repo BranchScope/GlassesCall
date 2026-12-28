@@ -85,7 +85,8 @@ jobs:
           key: packages-tdlib-1.8.71-dat-1.2.0
           restore-keys: packages-
 
-      # Most of the time goes into TDLib's Swift wrapper, which never changes.
+      # Most of the time goes into TDLib's Swift wrapper, which never changes. Contains no secrets: build-app.sh adds the
+      # Telegram keys to the finished app only.
       - name: Keep what has been compiled for next time
         uses: actions/cache@v6
         with:
@@ -94,6 +95,9 @@ jobs:
           restore-keys: app-build-
 
       - name: Build the app
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
         run: bash scripts/report.sh "The app" bash scripts/build-app.sh "$RUNNER_TEMP/GlassesCall.ipa"
 
       - uses: actions/upload-artifact@v7

@@ -3,13 +3,14 @@
 #
 #   scripts/build-app.sh GlassesCall.ipa
 #
-# Needs Frameworks/NTGCalls.xcframework.
+# Needs Frameworks/NTGCalls.xcframework, and TELEGRAM_API_ID and TELEGRAM_API_HASH in the environment.
 set -euo pipefail
 
 mkdir -p "$(dirname "$1")"
 OUTPUT="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 cd "$(dirname "$0")/.."
 BUILD="${BUILD_DIR:-/tmp/app-build}"
+: "${TELEGRAM_API_ID:?Set the secret TELEGRAM_API_ID}" "${TELEGRAM_API_HASH:?Set the secret TELEGRAM_API_HASH}"
 
 # Files restored from a cache have other inode numbers, which Xcode would take for changes.
 defaults write com.apple.dt.XCBuild IgnoreFileSystemDeviceInodeChanges -bool YES
@@ -30,6 +31,8 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir "$STAGE/Payload"
 cp -R "$BUILD/Build/Products/Release-iphoneos/GlassesCall.app" "$STAGE/Payload/"
 APP="$STAGE/Payload/GlassesCall.app"
+plutil -replace TelegramApiId -string "$TELEGRAM_API_ID" "$APP/Info.plist"
+plutil -replace TelegramApiHash -string "$TELEGRAM_API_HASH" "$APP/Info.plist"
 
 for name in NTGCalls MWDATCore MWDATCamera; do
     if [ ! -d "$APP/Frameworks/$name.framework" ]; then

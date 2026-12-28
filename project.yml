@@ -43,6 +43,9 @@ targets:
         CFBundleDisplayName: Glasses Call
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # scripts/build-app.sh fills these in from the secrets on GitHub.
+        TelegramApiId: ""
+        TelegramApiHash: ""
         LSRequiresIPhoneOS: true
         # Shows the folder with the logs in the Files app.
         UIFileSharingEnabled: true

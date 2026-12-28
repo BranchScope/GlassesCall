@@ -15,7 +15,7 @@ A small iPhone app that joins Telegram group video chats with your Ray-Ban Meta 
 
 ### 1. Telegram
 
-Go to https://my.telegram.org/apps and create an app. It has an `api_id` and an `api_hash`, which you type into Glasses Call the first time you open it. They stay on your iPhone: neither this repository nor the app that GitHub builds contains any.
+Go to https://my.telegram.org/apps, create an app and keep the `api_id` and `api_hash`.
 
 ### 2. Meta
 
@@ -28,8 +28,9 @@ Apps that Meta has not approved work only in Developer Mode, and Meta gives that
 
 ### 3. Build
 
-1. In your copy of this repository, open **Actions > Build app > Run workflow**. Later, a push that changes the app starts a build by itself.
-2. Download **GlassesCall** at the bottom of the finished run and unzip it to get `GlassesCall.ipa`.
+1. In your copy of this repository, open **Settings > Secrets and variables > Actions** and add two secrets from step 1: `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`.
+2. Open **Actions > Build app > Run workflow**. Later, a push that changes the app starts a build by itself.
+3. Download **GlassesCall** at the bottom of the finished run and unzip it to get `GlassesCall.ipa`. It contains your `api_id` and `api_hash`, like every Telegram app contains its own, so people you give it to only have to log in. The two do not open your account, but someone could take them out of the app and use them for an app of their own.
 
 ### 4. Install
 
@@ -38,11 +39,11 @@ Apps that Meta has not approved work only in Developer Mode, and Meta gives that
 3. On the iPhone, turn on **Settings > Privacy & Security > Developer Mode**.
 4. If iOS says the developer is not trusted, trust your account in **Settings > General > VPN & Device Management**.
 
-After 7 days the app stops opening. Install it again the same way, with the same Apple account and without deleting it first, and you stay logged in and keep the keys. Sideloadly can also do this by itself. A free account can have 3 such apps at a time.
+After 7 days the app stops opening. Install it again the same way, with the same Apple account and without deleting it first, and you stay logged in. Sideloadly can also do this by itself. A free account can have 3 such apps at a time.
 
 ## Use it
 
-1. Type in the two keys from step 1, then log in with your phone number. Telegram sends the code to your other Telegram app. The login stays on the phone; type it only into the app.
+1. Log in with your phone number. Telegram sends the code to your other Telegram app. The login stays on the phone; type it only into the app.
 2. Pick a video chat. The list shows the groups and channels where one is open. It follows the groups that had one before and your latest groups, 15 in all, closely; others can take longer to appear. Pull down to ask Telegram at once.
 3. Press the **Glasses** button. The first time, Meta AI opens twice, once to link the app and once to allow the camera. Come back each time.
 

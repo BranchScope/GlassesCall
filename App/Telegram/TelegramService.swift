@@ -7,8 +7,6 @@ import TDLibKit
 
 enum LoginStep: Equatable {
     case starting
-    /// The app does not have its keys for Telegram yet.
-    case keys
     case phoneNumber
     case code
     case password(hint: String)
@@ -203,24 +201,12 @@ final class TelegramService {
         }
     }
 
-    func use(_ keys: TelegramKeys) async throws {
-        try keys.save()
-        self.loginStep = .starting
-        await self.sendParameters()
-    }
-
-    /// Telegram takes new keys only on a new connection. Once the old one is closed, the app asks for them.
-    func changeKeys() async throws {
-        TelegramKeys.remove()
-        try await self.request { try await $0.close() }
-    }
-
     private func sendParameters() async {
-        guard let keys = TelegramKeys.load() else {
-            self.loginStep = .keys
+        let info = Bundle.main.infoDictionary ?? [:]
+        guard let apiId = Int(info["TelegramApiId"] as? String ?? ""), let apiHash = info["TelegramApiHash"] as? String, !apiHash.isEmpty else {
+            self.loginStep = .unsupported("This build has no Telegram API keys. Add them as secrets on GitHub and build again.")
             return
         }
-        let info = Bundle.main.infoDictionary ?? [:]
         do {
             var folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
                 .appendingPathComponent("telegram", isDirectory: true)
@@ -233,8 +219,8 @@ final class TelegramService {
             _ = try? await self.request { try await $0.setLogVerbosityLevel(newVerbosityLevel: 1) }
             try await self.request {
                 try await $0.setTdlibParameters(
-                    apiHash: keys.hash,
-                    apiId: keys.id,
+                    apiHash: apiHash,
+                    apiId: apiId,
                     applicationVersion: info["CFBundleShortVersionString"] as? String ?? "1.0",
                     databaseDirectory: folder.path,
                     databaseEncryptionKey: Foundation.Data(),
@@ -551,8 +537,6 @@ final class TelegramService {
         switch message {
         case "PHONE_NUMBER_INVALID":
             return "This phone number is not valid. Include the country code, for example +39."
-        case "API_ID_INVALID", "API_ID_PUBLISHED_FLOOD":
-            return "Telegram does not accept your api_id and api_hash. Change them below."
         case "PHONE_CODE_INVALID":
             return "This code is not right."
         case "PHONE_CODE_EXPIRED":
