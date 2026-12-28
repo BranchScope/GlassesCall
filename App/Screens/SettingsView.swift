@@ -71,117 +71,198 @@ struct CallSettings: Equatable {
 }
 
 struct SettingsView: View {
+    /// The call that goes on behind this screen, if there is one.
+    let session: CallSession?
+    /// Only outside of a call.
+    let logOut: (() -> Void)?
+
     @Environment(\.dismiss) private var dismiss
+    @State private var isConfirmingLogOut = false
     @AppStorage(CallSettings.isLowPowerKey) private var isLowPower = CallSettings().isLowPower
     @AppStorage(CallSettings.cameraKey) private var camera = CallSettings().camera
     @AppStorage(CallSettings.sizeKey) private var size = CallSettings().size
     @AppStorage(CallSettings.soundKey) private var sound = CallSettings().sound
-    @AppStorage(CallSettings.soundRateKey) private var soundRate = CallSettings().soundRate
-    @AppStorage(CallSettings.removesEchoKey) private var removesEcho = CallSettings().removesEcho
-    @AppStorage(CallSettings.soundBitrateKey) private var soundBitrate = CallSettings().soundBitrate
+
+    init(session: CallSession? = nil, logOut: (() -> Void)? = nil) {
+        self.session = session
+        self.logOut = logOut
+    }
+
+    private static let cameras = [
+        Choice(CameraSource.glasses.title, "What you see", CameraSource.glasses),
+        Choice(CameraSource.front.title, "Your face", CameraSource.front),
+        Choice(CameraSource.back.title, "Sharper than the glasses, but you hold it", CameraSource.back),
+        Choice(CameraSource.glassesAndFront.title, "One is a small picture inside the other", CameraSource.glassesAndFront),
+        Choice(CameraSource.glassesAndBack.title, "One is a small picture inside the other", CameraSource.glassesAndBack),
+    ]
+
+    private static let sizes = [
+        Choice("Smoother", "Best when you or things around you move. 360 x 640, 30 pictures a second.", GlassesCamera.Size.smooth),
+        Choice("Sharper", "Best for details. 504 x 896, 15 pictures a second.", GlassesCamera.Size.sharp),
+        Choice("Saver", "The battery lasts longer. 360 x 640, 15 pictures a second.", GlassesCamera.Size.saver, isLowPower: true),
+    ]
+
+    private static let sounds = [
+        Choice("Glasses, studio", "The best sound. The others also hear what is around you", CallAudio.Microphone.stream),
+        Choice("Glasses, voice", "Like a phone call. Keeps the sounds around you out", CallAudio.Microphone.bluetooth),
+        Choice("iPhone, call in the glasses", "You speak into the iPhone and hear the others in the glasses. Turn the microphone on yourself", CallAudio.Microphone.phoneWithHeadset),
+        Choice("iPhone only", "Nothing but the video uses the glasses", CallAudio.Microphone.phone),
+    ]
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     Toggle(isOn: self.$isLowPower) {
-                        Label("Low power mode", systemImage: "leaf.fill")
-                    }
-                    .tint(.green)
-                } footer: {
-                    Text("Uses every choice below that has a leaf, whatever you picked. The others' videos also arrive smaller, and the screen may switch itself off while the call goes on.")
-                }
-
-                Section {
-                    Picker("Camera", selection: self.$camera) {
-                        ForEach(CameraSource.allCases) { source in
-                            Label(source.title, systemImage: source.image).tag(source)
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Low power mode")
+                                Text("Longer battery, less smooth video, simpler sound")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } icon: {
+                            Image(systemName: "leaf.fill")
                         }
                     }
+                    .tint(Color.signal)
                 } footer: {
-                    Text("In a call, hold the camera button to switch. With two cameras, one is a small picture inside the other, and both batteries last less long.")
+                    if self.isLowPower {
+                        Text("Uses every choice that has a leaf, whatever you picked. The others' videos arrive smaller, and the screen may switch itself off during a call.")
+                    }
                 }
 
                 Section {
-                    Picker("Glasses' video", selection: self.isLowPower ? .constant(.saver) : self.$size) {
-                        self.choice("Smoother (default)", "360 x 640, 30 pictures a second", GlassesCamera.Size.smooth)
-                        self.choice("Sharper", "504 x 896, 15 pictures a second", GlassesCamera.Size.sharp)
-                        self.choice("Low power", "360 x 640, 15 pictures a second", GlassesCamera.Size.saver, isLowPower: true)
+                    NavigationLink {
+                        ChoicePage(title: "Camera", choices: Self.cameras, selection: self.$camera, footer: "In a call, hold the camera button to switch. Two cameras at once use up both batteries faster.")
+                    } label: {
+                        self.row("Camera", image: self.camera.image, value: self.camera.title)
                     }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                    .disabled(self.isLowPower)
-                } header: {
-                    Text("Glasses' video")
+                    NavigationLink {
+                        ChoicePage(title: "Microphone", choices: Self.sounds, selection: self.$sound, footer: "Used while the glasses film. Without them, the sound is the iPhone's.")
+                    } label: {
+                        self.row("Microphone", image: "mic.fill", value: Self.sounds.first { $0.value == self.sound }?.title ?? "")
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Video from the glasses")
+                        Segments(choices: Self.sizes, selection: self.shownSize)
+                            .disabled(self.isLowPower)
+                            .opacity(self.isLowPower ? 0.6 : 1)
+                        Text(Self.sizes.first { $0.value == self.shownSize.wrappedValue }?.explanation ?? "")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 6)
                 } footer: {
-                    Text("The first two are the most that Bluetooth carries for their size. The glasses can still go lower when the connection is bad. In a call, changes count once you close this screen. Another video or microphone makes the video start again, which takes a few seconds.")
+                    if self.session != nil {
+                        Text("Changes count once you close this screen. Another video or microphone makes your video start again, which takes a few seconds.")
+                    }
                 }
 
                 Section {
-                    Picker("Microphone", selection: self.$sound) {
-                        self.choice("Glasses, studio (default)", "Best sound, up to 48 kHz", CallAudio.Microphone.stream)
-                        self.choice("Glasses, voice", "16 kHz, as in a phone call. Keeps the sounds around you out", CallAudio.Microphone.bluetooth)
-                        self.choice("iPhone, call in the glasses", "You turn the microphone on yourself", CallAudio.Microphone.phoneWithHeadset)
-                        self.choice("iPhone only", "Most room for the video", CallAudio.Microphone.phone)
+                    NavigationLink {
+                        SoundSettingsView()
+                    } label: {
+                        self.row("Advanced sound", image: "slider.horizontal.3")
                     }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } header: {
-                    Text("Sound while the glasses film")
+                    NavigationLink {
+                        LogView(session: self.session)
+                    } label: {
+                        self.row("Help and log", image: "questionmark.circle")
+                    }
                 }
 
-                if self.sound == .stream {
+                if self.logOut != nil {
                     Section {
-                        Picker("Quality", selection: self.isLowPower ? .constant(.rate16000) : self.$soundRate) {
-                            Text("48 kHz (default)").tag(GlassesCamera.SoundRate.rate48000)
-                            Text("44.1 kHz").tag(GlassesCamera.SoundRate.rate44100)
-                            Label("16 kHz, low power", systemImage: "leaf.fill").tag(GlassesCamera.SoundRate.rate16000)
+                        Button {
+                            self.isConfirmingLogOut = true
+                        } label: {
+                            self.row("Log out", image: "rectangle.portrait.and.arrow.right")
+                                .foregroundStyle(Color.readableSignal)
                         }
-                        .disabled(self.isLowPower)
-                        Toggle("Remove echo", isOn: self.$removesEcho)
-                    } header: {
-                        Text("Studio sound")
-                    } footer: {
-                        Text("Removing the echo keeps the others from hearing themselves. Turn it off if your voice sounds cut off while they speak.")
                     }
-                }
-
-                Section {
-                    Picker("Quality", selection: self.isLowPower ? .constant(.low) : self.$soundBitrate) {
-                        Text("High, 192 kbps (default)").tag(CallSettings.SoundBitrate.high)
-                        Text("Medium, 96 kbps").tag(CallSettings.SoundBitrate.medium)
-                        Label("Low power, 32 kbps", systemImage: "leaf.fill").tag(CallSettings.SoundBitrate.low)
-                    }
-                    .disabled(self.isLowPower)
-                } header: {
-                    Text("Your sound to Telegram")
-                } footer: {
-                    Text("Uses the iPhone's internet connection, not Bluetooth.")
                 }
             }
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                Button("Done") {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        self.dismiss()
+                    }
+                }
+            }
+            .confirmationDialog("Log out of Telegram in this app?", isPresented: self.$isConfirmingLogOut, titleVisibility: .visible) {
+                Button("Log out", role: .destructive) {
                     self.dismiss()
+                    self.logOut?()
                 }
             }
         }
     }
 
-    private func choice<Value: Hashable>(_ title: String, _ explanation: String, _ value: Value, isLowPower: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(title)
-                if isLowPower {
-                    Image(systemName: "leaf.fill")
-                        .foregroundStyle(.green)
+    /// Low power mode shows what it uses, and leaves alone what was chosen.
+    private var shownSize: Binding<GlassesCamera.Size> {
+        return self.isLowPower ? .constant(.saver) : self.$size
+    }
+
+    private func row(_ title: String, image: String, value: String = "") -> some View {
+        LabeledContent {
+            Text(value)
+        } label: {
+            Label(title, systemImage: image)
+        }
+    }
+}
+
+/// What few people need to change.
+private struct SoundSettingsView: View {
+    @AppStorage(CallSettings.isLowPowerKey) private var isLowPower = CallSettings().isLowPower
+    @AppStorage(CallSettings.soundKey) private var sound = CallSettings().sound
+    @AppStorage(CallSettings.soundRateKey) private var soundRate = CallSettings().soundRate
+    @AppStorage(CallSettings.removesEchoKey) private var removesEcho = CallSettings().removesEcho
+    @AppStorage(CallSettings.soundBitrateKey) private var soundBitrate = CallSettings().soundBitrate
+
+    private static let rates = [
+        Choice("48 kHz", "", GlassesCamera.SoundRate.rate48000),
+        Choice("44.1 kHz", "", GlassesCamera.SoundRate.rate44100),
+        Choice("16 kHz", "", GlassesCamera.SoundRate.rate16000, isLowPower: true),
+    ]
+
+    private static let bitrates = [
+        Choice("High", "192 kbps", CallSettings.SoundBitrate.high),
+        Choice("Medium", "96 kbps", CallSettings.SoundBitrate.medium),
+        Choice("Low", "32 kbps", CallSettings.SoundBitrate.low, isLowPower: true),
+    ]
+
+    var body: some View {
+        let shownRate = self.isLowPower ? Binding.constant(GlassesCamera.SoundRate.rate16000) : self.$soundRate
+        let shownBitrate = self.isLowPower ? Binding.constant(CallSettings.SoundBitrate.low) : self.$soundBitrate
+
+        Form {
+            if self.sound == .stream {
+                Section {
+                    Segments(choices: Self.rates, selection: shownRate)
+                        .disabled(self.isLowPower)
+                        .opacity(self.isLowPower ? 0.6 : 1)
+                    Toggle("Remove echo", isOn: self.$removesEcho)
+                        .tint(Color.signal)
+                } header: {
+                    Text("Studio sound of the glasses")
+                } footer: {
+                    Text("Higher sounds fuller. Removing the echo keeps the others from hearing themselves; turn it off if your voice sounds cut off while they speak.")
                 }
             }
-            Text(explanation)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            Section {
+                Segments(choices: Self.bitrates, selection: shownBitrate)
+                    .disabled(self.isLowPower)
+                    .opacity(self.isLowPower ? 0.6 : 1)
+            } header: {
+                Text("Your sound to Telegram")
+            } footer: {
+                Text("\(Self.bitrates.first { $0.value == shownBitrate.wrappedValue }?.explanation ?? ""), over the iPhone's internet connection.")
+            }
         }
-        .tag(value)
+        .navigationTitle("Advanced sound")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

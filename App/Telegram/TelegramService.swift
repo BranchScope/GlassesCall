@@ -91,6 +91,8 @@ final class TelegramService {
     @ObservationIgnored private var titles: [Int64: String] = [:]
     @ObservationIgnored private var videoChats: [Int64: VideoChat] = [:]
     @ObservationIgnored private var names: [Int64: String] = [:]
+    /// Files on this iPhone, by person or group and size.
+    @ObservationIgnored private var photos: [String: String] = [:]
     /// Groups and channels, as opposed to people.
     @ObservationIgnored private var groups: Set<Int64> = []
     @ObservationIgnored private var watchedChats: [Int64] = []
@@ -187,6 +189,7 @@ final class TelegramService {
             self.titles = [:]
             self.videoChats = [:]
             self.names = [:]
+            self.photos = [:]
             self.groups = []
             self.watchedChats = []
             self.hasLatestChats = false
@@ -425,6 +428,38 @@ final class TelegramService {
             self.names[participantId] = name
         }
         return name
+    }
+
+    /// The picture of a person, or with a negative number of a group or channel, as a file. nil if there is none.
+    func photo(of id: Int64, isLarge: Bool) async -> String? {
+        let key = "\(id) \(isLarge)"
+        if let path = self.photos[key] {
+            return path
+        }
+        let file: File?
+        if id > 0 {
+            let photo = (try? await self.request { try await $0.getUser(userId: id) })?.profilePhoto
+            file = isLarge ? photo?.big : photo?.small
+        } else {
+            let photo = (try? await self.request { try await $0.getChat(chatId: id) })?.photo
+            file = isLarge ? photo?.big : photo?.small
+        }
+        guard let file else {
+            return nil
+        }
+        var local = file.local
+        if !local.isDownloadingCompleted {
+            let fileId = file.id
+            guard let loaded = try? await self.request({ try await $0.downloadFile(fileId: fileId, limit: 0, offset: 0, priority: 16, synchronous: true) }) else {
+                return nil
+            }
+            local = loaded.local
+        }
+        guard local.isDownloadingCompleted, !local.path.isEmpty else {
+            return nil
+        }
+        self.photos[key] = local.path
+        return local.path
     }
 
     // MARK: - Group calls

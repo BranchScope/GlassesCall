@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The log in plain words, with a button to save it or send it on. In a call, the live numbers are on a second page.
+/// The log in plain words, with a button to save it or send it on. Opened from the settings;
+/// in a call, the live numbers are on a second page.
 struct LogView: View {
     private enum Page {
         case log
@@ -9,40 +10,30 @@ struct LogView: View {
 
     var session: CallSession?
 
-    @Environment(\.dismiss) private var dismiss
-
     @State private var page = Page.log
     @State private var entries: [CallLog.Entry] = []
     @State private var showsEverything = false
     @State private var hasCopied = false
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let session = self.session, self.page == .diagnostics {
-                    DiagnosticsView(session: session)
-                } else {
-                    self.log
-                }
+        Group {
+            if let session = self.session, self.page == .diagnostics {
+                DiagnosticsView(session: session)
+            } else {
+                self.log
             }
-            .navigationTitle("Log")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if self.session != nil {
-                    ToolbarItem(placement: .principal) {
-                        Picker("Page", selection: self.$page) {
-                            Text("Log").tag(Page.log)
-                            Text("Diagnostics").tag(Page.diagnostics)
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 220)
-                    }
+        }
+        .navigationTitle("Help and log")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .top) {
+            if self.session != nil {
+                Picker("Page", selection: self.$page) {
+                    Text("Log").tag(Page.log)
+                    Text("Diagnostics").tag(Page.diagnostics)
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        self.dismiss()
-                    }
-                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
             }
         }
         .task(id: self.showsEverything) {

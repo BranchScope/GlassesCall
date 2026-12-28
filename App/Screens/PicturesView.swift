@@ -8,22 +8,35 @@ struct VideoTile: Identifiable {
     let title: String
     let feed: VideoFeed
     let isScreen: Bool
+    /// nil for ours.
+    var participantId: Int64?
 }
 
 extension CallSession {
     var videoTiles: [VideoTile] {
         var tiles = self.pictures.map { picture in
             let name = self.names[picture.participantId] ?? ""
-            return VideoTile(id: picture.id, title: picture.isScreen ? "\(name) (screen)" : name, feed: picture.feed, isScreen: picture.isScreen)
+            return VideoTile(id: picture.id, title: picture.isScreen ? "\(name) (screen)" : name, feed: picture.feed, isScreen: picture.isScreen, participantId: picture.participantId)
         }
         if self.isCameraOn {
             tiles.insert(VideoTile(id: VideoTile.ownId, title: self.ownTitle, feed: self.ownFeed, isScreen: false), at: 0)
         }
         return tiles
     }
+
+    func isSpeaking(_ tile: VideoTile) -> Bool {
+        return !tile.isScreen && tile.participantId.map(self.speakers.contains) == true
+    }
+
+    var canTryGlassesAgain: Bool {
+        if self.cameraSource.usesGlasses, case .failed = self.glasses.state {
+            return true
+        }
+        return false
+    }
 }
 
-/// All the videos next to each other, without scrolling. A tap on one gives it the whole screen.
+/// All the videos in the same size, without scrolling. A tap on one gives it the whole screen.
 struct PicturesView: View {
     let session: CallSession
     let pin: (VideoTile) -> Void
@@ -42,11 +55,6 @@ struct PicturesView: View {
                     self.view(of: tile)
                         .frame(width: frame.width, height: frame.height)
                         .offset(x: frame.minX, y: frame.minY)
-                }
-                if tiles.isEmpty, self.session.phase == .connected {
-                    Text("Nobody has video on.")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -75,47 +83,94 @@ struct PicturesView: View {
     }
 
     private func view(of tile: VideoTile) -> some View {
-        VideoFeedSurface(feed: tile.feed)
+        let outline = RoundedRectangle(cornerRadius: 24, style: .continuous)
+
+        return VideoFeedSurface(feed: tile.feed)
             .overlay {
                 if tile.id == VideoTile.ownId {
                     CameraMessage(session: self.session)
                 }
             }
-            .overlay(alignment: .bottomLeading) {
-                Text(tile.title)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.black.opacity(0.5), in: Capsule())
-                    .padding(6)
-            }
             .contentShape(Rectangle())
             .onTapGesture {
                 self.pin(tile)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(tile.title)
+            .accessibilityHint("Shows this video on the whole screen")
+            .accessibilityAddTraits(.isButton)
+            .overlay(alignment: .bottomLeading) {
+                Text(tile.title)
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .padding(8)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             .overlay(alignment: .topTrailing) {
-                Button {
-                    self.pin(tile)
-                } label: {
-                    Image(systemName: "pin")
-                        .font(.caption)
-                        .foregroundStyle(.white)
-                        .frame(width: 28, height: 28)
-                        .background(Color.black.opacity(0.5), in: Circle())
-                        .padding(6)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Show \(tile.title) on the whole screen")
-            }
-            .overlay(alignment: .topLeading) {
                 if tile.id == VideoTile.ownId {
-                    CameraSwitch(session: self.session)
+                    CameraSwitch(session: self.session, size: 44)
                         .padding(6)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .clipShape(outline)
+            .overlay {
+                outline
+                    .strokeBorder(.white, lineWidth: self.session.isSpeaking(tile) ? 4 : 0)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+/// One of the videos in the row below the large one.
+struct SmallPicture: View {
+    let session: CallSession
+    let tile: VideoTile
+    let height: CGFloat
+    let action: () -> Void
+
+    var body: some View {
+        let outline = RoundedRectangle(cornerRadius: 20, style: .continuous)
+
+        VideoFeedSurface(feed: self.tile.feed, style: .wholeScreen(neverCuts: self.tile.isScreen, isSwitched: false))
+            .overlay {
+                if self.tile.id == VideoTile.ownId, self.session.cameraMessage != nil {
+                    ZStack {
+                        Color.black.opacity(0.75)
+                        if self.session.canTryGlassesAgain {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.title2)
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                Text(self.tile.id == VideoTile.ownId ? "You" : self.tile.title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .shadow(color: .black, radius: 3)
+                    .padding(8)
+            }
+            .foregroundStyle(.white)
+            .frame(width: self.height * 0.75, height: self.height)
+            .clipShape(outline)
+            .overlay {
+                outline
+                    .stroke(.white.opacity(self.session.isSpeaking(self.tile) ? 1 : 0.35), lineWidth: self.session.isSpeaking(self.tile) ? 4 : 1)
+            }
+            .contentShape(outline)
+            .onTapGesture(perform: self.action)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(self.tile.title)
+            .accessibilityHint("Shows this video on the whole screen")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, self.action)
     }
 }
 
@@ -150,17 +205,17 @@ struct CameraChoices: View {
 /// The small button on our own video.
 struct CameraSwitch: View {
     let session: CallSession
-    var size: CGFloat = 28
+    let size: CGFloat
 
     var body: some View {
         Menu {
             CameraChoices(session: self.session)
         } label: {
-            Image(systemName: "arrow.triangle.2.circlepath.camera")
-                .font(self.size > 30 ? .title3 : .caption)
+            Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
+                .font(.body)
                 .foregroundStyle(.white)
                 .frame(width: self.size, height: self.size)
-                .background(Color.black.opacity(0.5), in: Circle())
+                .background(Color.black.opacity(0.6), in: Circle())
         }
         .accessibilityLabel("Switch camera")
     }
@@ -182,7 +237,7 @@ struct CameraMessage: View {
                         .multilineTextAlignment(.center)
                         // The tile can be small.
                         .minimumScaleFactor(0.5)
-                    if self.canTryGlassesAgain {
+                    if self.session.canTryGlassesAgain {
                         Button("Try again") {
                             self.session.glasses.start()
                         }
@@ -203,118 +258,5 @@ struct CameraMessage: View {
             return true
         }
         return false
-    }
-
-    private var canTryGlassesAgain: Bool {
-        if self.session.cameraSource.usesGlasses, case .failed = self.session.glasses.state {
-            return true
-        }
-        return false
-    }
-}
-
-/// One video on the whole screen, which may be turned sideways. A tap shows or hides the buttons, a double tap switches
-/// between the whole picture and a full screen.
-struct PinnedView<Controls: View>: View {
-    let session: CallSession
-    let tile: VideoTile
-    let pin: (VideoTile?) -> Void
-    @ViewBuilder let controls: () -> Controls
-
-    @State private var showsControls = true
-    @State private var isFillSwitched = false
-
-    var body: some View {
-        ZStack {
-            Color.black
-                .ignoresSafeArea()
-            VideoFeedSurface(feed: self.tile.feed, style: .wholeScreen(neverCuts: self.tile.isScreen, isSwitched: self.isFillSwitched))
-                // A view of its own for each video, or two of them would draw into the same one.
-                .id(self.tile.id)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
-                    self.isFillSwitched.toggle()
-                }
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        self.showsControls.toggle()
-                    }
-                }
-                .accessibilityLabel(self.tile.title)
-            if self.tile.id == VideoTile.ownId {
-                CameraMessage(session: self.session)
-            }
-            if self.showsControls {
-                self.buttons
-                    .transition(.opacity)
-            }
-        }
-        .statusBarHidden(!self.showsControls)
-        .persistentSystemOverlays(self.showsControls ? .automatic : .hidden)
-        // Out of the way after a moment, and again each time they were called back.
-        .task(id: self.showsControls) {
-            guard self.showsControls, (try? await Task.sleep(for: .seconds(5))) != nil else {
-                return
-            }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                self.showsControls = false
-            }
-        }
-        .onChange(of: self.tile.id) {
-            self.isFillSwitched = false
-        }
-    }
-
-    private var buttons: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text(self.tile.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                Spacer()
-                if self.tile.id == VideoTile.ownId {
-                    CameraSwitch(session: self.session, size: 44)
-                }
-                Button {
-                    self.pin(nil)
-                } label: {
-                    Image(systemName: "pin.slash.fill")
-                        .font(.title3)
-                        .frame(width: 44, height: 44)
-                        .background(.black.opacity(0.5), in: Circle())
-                }
-                .accessibilityLabel("Back to all videos")
-            }
-            .foregroundStyle(.white)
-            Spacer()
-            self.others
-            self.controls()
-        }
-        .padding()
-    }
-
-    /// The other videos, small. A tap gives that one the screen.
-    @ViewBuilder
-    private var others: some View {
-        let others = self.session.videoTiles.filter { $0.id != self.tile.id }
-        if !others.isEmpty {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(others) { other in
-                        VideoFeedSurface(feed: other.feed)
-                            .frame(width: 84, height: 84)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                self.pin(other)
-                            }
-                            .accessibilityLabel(other.title)
-                            .accessibilityAddTraits(.isButton)
-                    }
-                }
-            }
-            .scrollIndicators(.hidden)
-        }
     }
 }

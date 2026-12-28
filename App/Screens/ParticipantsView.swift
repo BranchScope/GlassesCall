@@ -80,11 +80,12 @@ private struct ParticipantRow: View {
                     self.picture
                     VStack(alignment: .leading, spacing: 2) {
                         Text(self.name)
+                            .font(.headline)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         Text(self.status)
                             .font(.subheadline)
-                            .foregroundStyle(self.isSpeaking ? .green : .secondary)
+                            .foregroundStyle(self.isSpeaking ? Color.primary : Color.secondary)
                     }
                     Spacer(minLength: 8)
                     if self.participant.camera != nil {
@@ -98,7 +99,7 @@ private struct ParticipantRow: View {
                             .accessibilityLabel("Shares the screen")
                     }
                     Image(systemName: self.participant.isMuted ? "mic.slash.fill" : "mic.fill")
-                        .foregroundStyle(self.isSpeaking ? .green : self.participant.isMuted ? .red : .secondary)
+                        .foregroundStyle(self.participant.isMuted ? Color.secondary : Color.primary)
                         .accessibilityLabel(self.participant.isMuted ? "Muted" : "Microphone on")
                 }
                 .contentShape(Rectangle())
@@ -114,16 +115,8 @@ private struct ParticipantRow: View {
     }
 
     private var picture: some View {
-        Text(self.name.prefix(1).uppercased())
-            .font(.headline)
-            .foregroundStyle(.white)
-            .frame(width: 40, height: 40)
-            .background(Color.accentColor.gradient, in: Circle())
-            .overlay {
-                Circle()
-                    .strokeBorder(.green, lineWidth: self.isSpeaking ? 3 : 0)
-            }
-            .accessibilityHidden(true)
+        Avatar(telegram: self.session.telegram, id: self.participant.id, name: self.name, size: 48, isSpeaking: self.isSpeaking)
+            .padding(.vertical, 3)
     }
 
     @ViewBuilder
@@ -177,7 +170,7 @@ private struct ParticipantRow: View {
             Label(title, systemImage: image)
         }
         .buttonStyle(.bordered)
-        .tint(isMuted ? .red : .accentColor)
+        .tint(isMuted ? Color.readableSignal : Color.primary)
     }
 
     private func save() {

@@ -41,6 +41,20 @@ enum CameraSource: String, CaseIterable, Identifiable {
         }
     }
 
+    /// For below the round button.
+    var shortTitle: String {
+        switch self {
+        case .glasses:
+            return "Glasses"
+        case .front:
+            return "Front"
+        case .back:
+            return "Back"
+        case .glassesAndFront, .glassesAndBack:
+            return "Both"
+        }
+    }
+
     var image: String {
         switch self {
         case .glasses:

@@ -91,7 +91,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.BUILD_DIR }}
-          key: compiled-tdlib-1.8.71-dat-1.2.0
+          key: compiled-2-tdlib-1.8.71-dat-1.2.0
           restore-keys: compiled-
 
       - name: Build the app

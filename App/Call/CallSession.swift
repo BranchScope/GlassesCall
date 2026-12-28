@@ -64,7 +64,7 @@ final class CallSession: Identifiable {
     @ObservationIgnored private(set) var audioSource = 0
 
     @ObservationIgnored private var settings = CallSettings.saved
-    @ObservationIgnored private let telegram: TelegramService
+    @ObservationIgnored let telegram: TelegramService
     @ObservationIgnored private let engine = NTGCallEngine()
     /// ntgcalls waits for its own threads when something changes, sometimes for long. So it is never called from the main
     /// thread, and always in this order.

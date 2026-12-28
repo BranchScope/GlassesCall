@@ -45,7 +45,7 @@ After 7 days the app stops opening. Install it again the same way, with the same
 
 1. Log in with your phone number. Telegram sends the code to your other Telegram app. The login stays on the phone; type it only into the app.
 2. Pick a video chat. The list shows the groups and channels where one is open. It follows the groups that had one before and your latest groups, 15 in all, closely; others can take longer to appear. Pull down to ask Telegram at once.
-3. Press the glasses button. The first time, Meta AI opens twice, once to link the app and once to allow the camera. Come back each time.
+3. Press the **Glasses** button. The first time, Meta AI opens twice, once to link the app and once to allow the camera. Come back each time.
 
 The others see your video once the picture from the glasses arrives.
 
@@ -53,11 +53,11 @@ You join muted, with the iPhone's sound. Turning on the glasses switches the sou
 
 In the call:
 
-- **People:** tap the row of names to see everyone in a list. Tap someone there to change their volume, from 0 to 200 %, or to mute them. Telegram remembers the volume. If you manage the call, both count for everyone; otherwise only for you. Whoever is speaking turns green.
-- **Videos:** all of them fit on the screen. Tap one, or its pin, to give it the whole screen. Then you can also turn the iPhone sideways, if its rotation lock is off. A tap shows or hides the buttons and the other videos, a double tap switches between the whole picture and a full screen.
+- **People:** the button with the number of people opens a list of everyone. Tap someone there to change their volume, from 0 to 200 %, or to mute them. Telegram remembers the volume. If you manage the call, both count for everyone; otherwise only for you. Whoever is speaking has a thick ring.
+- **Videos:** whoever speaks has the whole screen, and the others are small below. Tap a small one to keep it on the screen, and **Unpin** to let go of it. The button with the four squares shows all of them in the same size. While one is large, you can also turn the iPhone sideways, if its rotation lock is off. A tap shows or hides the buttons and the other videos, a double tap switches between the whole picture and a full screen.
 - **Other apps:** their sound plays along with the call. If something like a phone call takes the sound away, the app gets it back by itself, at the latest when you open it again.
-- **Camera:** a tap on the camera button turns it on or off. Hold it, or tap the button on your own video, to choose the glasses, the iPhone's front or back camera, or the glasses together with one of them. iOS pauses the iPhone's camera while you are in another app; the glasses go on.
-- **Battery:** the camera button shows the charge of the glasses at its bottom right, once they are connected.
+- **Camera:** a tap on the camera button turns it on or off. Hold it, or tap the button on your own video while that is large, to choose the glasses, the iPhone's front or back camera, or the glasses together with one of them. iOS pauses the iPhone's camera while you are in another app; the glasses go on.
+- **Battery:** the charge of the glasses is below the camera button, and at the top of the list of video chats, once they are connected.
 
 The gear opens the settings, on the list of video chats and in a call. If you change the video or the microphone in a call, the video starts again, which takes a few seconds.
 
@@ -65,22 +65,22 @@ The gear opens the settings, on the list of video chats and in a call. If you ch
 | --- | --- | --- |
 | Low power mode | On or off | Uses all the choices marked with a leaf: the glasses' video at 360 x 640 and 15 pictures a second, studio sound at 16 kHz, 32 kbps to Telegram. The others' videos arrive smaller, and the screen may switch itself off |
 | Camera | Glasses, front, back, or two | Two cameras become one video, with the second as a small picture in it |
-| Glasses' video | Smoother (default) | 360 x 640 at 30 pictures a second |
+| Video from the glasses | Smoother (default) | 360 x 640 at 30 pictures a second |
 | | Sharper | 504 x 896 at 15 |
-| | Low power | 360 x 640 at 15 |
-| Sound while the glasses film | Glasses, studio (default) | The glasses' microphone at up to 48 kHz inside the video, and full quality in your ears. Experimental at Meta. The others also hear what is around you. If it does not work, the app goes back to voice |
+| | Saver | 360 x 640 at 15 |
+| Microphone | Glasses, studio (default) | The glasses' microphone at up to 48 kHz inside the video, and full quality in your ears. Experimental at Meta. The others also hear what is around you. If it does not work, the app goes back to voice |
 | | Glasses, voice | One voice at 16 kHz in both directions, as in a phone call. Keeps the sounds around you out |
 | | iPhone, call in the glasses | 48 kHz from the iPhone, full quality in your ears. Turn the microphone on yourself |
 | | iPhone only | Nothing but the video goes over Bluetooth |
-| Studio sound | Quality | 48, 44.1 or 16 kHz |
+| Advanced sound | Studio sound | 48, 44.1 or 16 kHz |
 | | Remove echo | Takes the others' voices, which the glasses' microphone picks up from their loudspeakers, out of your sound with WebRTC's echo canceller |
-| Your sound to Telegram | High (default), medium or low | At most 192, 96 or 32 kbps. Uses the iPhone's internet connection, not Bluetooth |
+| | Your sound to Telegram: high (default), medium or low | At most 192, 96 or 32 kbps. Uses the iPhone's internet connection, not Bluetooth |
 
 ## When something does not work
 
-The button with the list, at the top, has two pages in a call:
+Open the settings with the gear, then **Help and log**. In a call it has two pages:
 
-- **Log** says in plain words what happened, newest first, and saves or sends it as a text file. It is also on the list of video chats. When the app got stuck and you had to close it, look under **Earlier logs**.
+- **Log** says in plain words what happened, newest first, and saves or sends it as a text file. When the app got stuck and you had to close it, look under **Earlier logs**.
 - **Diagnostics** shows live numbers: the sound from the microphone through ntgcalls to Telegram, and how many pictures a second come from the glasses. The log has the same every 10 seconds, with the bitrate of the picture and of the sound.
 
 The logs are also in the Files app under **On My iPhone > Glasses Call > Logs**. They have no names, messages or keys.
