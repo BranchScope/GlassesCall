@@ -58,6 +58,7 @@ targets:
           - bluetooth-peripheral
           - external-accessory
         NSMicrophoneUsageDescription: Needed so that the others in the call can hear you.
+        NSCameraUsageDescription: Needed only if you choose the iPhone's own camera for the call.
         NSBluetoothAlwaysUsageDescription: Needed to connect to your Ray-Ban Meta glasses.
         # Meta's SDK uses a connection only if it has its entries here. Video over the glasses' own Wi-Fi network needs a
         # permission that free Apple accounts cannot get, so only Bluetooth is declared.

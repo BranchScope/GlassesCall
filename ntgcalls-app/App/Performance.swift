@@ -147,7 +147,7 @@ final class VideoStatistics: @unchecked Sendable {
         }
         if self.ticks % 5 == 0 || self.ticks == 2 {
             let numbers = String(
-                format: "The glasses deliver %.1f pictures a second (%@, longest pause %d ms, %d ms behind). %.1f shown, %.1f sent, %.1f skipped. Sending one takes %.1f ms. Processor %d %%, temperature %@. %@",
+                format: "The camera delivers %.1f pictures a second (%@, longest pause %d ms, %d ms behind). %.1f shown, %.1f sent, %.1f skipped. Sending one takes %.1f ms. Processor %d %%, temperature %@. %@",
                 reading.arrived, reading.size, reading.longestGap, reading.delay, reading.shown, reading.sent, reading.skipped, reading.sendingTime, reading.processor, Self.temperature(), reading.encoder
             )
             CallLog.shared.write(.video, numbers, level: reading.arrived < 8 || reading.delay > 1000 ? .warning : .info)

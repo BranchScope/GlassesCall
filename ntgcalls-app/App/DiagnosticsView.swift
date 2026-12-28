@@ -67,9 +67,11 @@ struct DiagnosticsView: View {
                 Row("Pictures sent", "\(traffic.pictures)"),
                 Row("Muted here", self.session.isMuted ? "yes" : "no"),
             ]),
-            Block(title: "Video from the glasses", rows: [
-                Row("Asked for", "\(self.session.glasses.size.width) x \(self.session.glasses.size.height) at \(self.session.glasses.size.rate)"),
-                Row("Battery", self.session.glasses.battery.map { "\($0.level) %\($0.isCharging ? ", charging" : "")" } ?? "unknown"),
+            Block(title: "Our video", rows: [
+                Row("Camera", self.session.cameraSource.title),
+                Row("Low power mode", self.session.isLowPower ? "on" : "off"),
+                Row("Asked of the glasses", "\(self.session.glasses.size.width) x \(self.session.glasses.size.height) at \(self.session.glasses.size.rate)"),
+                Row("Glasses' battery", self.session.glasses.battery.map { "\($0.level) %\($0.isCharging ? ", charging" : "")" } ?? "unknown"),
                 Row("Size", video.size),
                 Row("Pictures a second", String(format: "%.1f", video.arrived)),
                 Row("Longest pause", "\(video.longestGap) ms"),

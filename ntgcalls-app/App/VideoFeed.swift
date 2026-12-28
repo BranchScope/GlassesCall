@@ -57,15 +57,19 @@ final class LatestPictureQueue: @unchecked Sendable {
     }
 }
 
-/// Pictures on their way to the screen, from the glasses or from someone in the call. They do not pass through the main
-/// thread, so that buttons keep working however many there are.
+/// Pictures on their way to the screen, from us or from someone in the call. They do not pass through the main thread, so
+/// that buttons keep working however many there are.
+///
+/// Has one view for as long as it lives, which moves to wherever the video is shown. A new view for each place left the
+/// video standing still after it was pinned.
 final class VideoFeed: @unchecked Sendable {
     private let lock = NSLock()
-    private weak var view: VideoFeedView?
+    private var view: VideoFeedView?
     private var renderer: AVSampleBufferVideoRenderer?
     private var shape = VideoShape()
     /// Shown again at once in a new view. A shared screen can go without a new picture for long.
     private var lastPicture: LatestPictureQueue.Picture?
+    private var hasReportedFailure = false
     private let shownHandler: (() -> Void)?
     private lazy var queue = LatestPictureQueue(label: "video-feed") { [weak self] picture in
         self?.render(picture)
@@ -81,17 +85,42 @@ final class VideoFeed: @unchecked Sendable {
         self.queue.add(LatestPictureQueue.Picture(pixelBuffer: pixelBuffer, rotation: rotation))
     }
 
+    deinit {
+        // The last one to let go may be on any thread, but views belong to the main thread.
+        if let view = self.view {
+            DispatchQueue.main.async {
+                _ = view
+            }
+        }
+    }
+
+    /// For the front camera: people expect to see themselves as in a mirror. The others see it the right way round.
     @MainActor
-    fileprivate func attach(_ view: VideoFeedView) {
+    func setMirrored(_ isMirrored: Bool) {
+        self.surface.isMirrored = isMirrored
+    }
+
+    @MainActor
+    fileprivate var surface: VideoFeedView {
+        if let view = self.lock.withLock({ self.view }) {
+            return view
+        }
+        let view = VideoFeedView()
         let renderer = view.displayLayer.sampleBufferRenderer
-        let (shape, picture) = self.lock.withLock {
-            let isNew = self.view !== view
+        view.shownHandler = { [weak self] in
+            self?.repeatLastPicture()
+        }
+        view.shape = self.lock.withLock {
             self.view = view
             self.renderer = renderer
-            return (self.shape, isNew ? self.lastPicture : nil)
+            return self.shape
         }
-        view.shape = shape
-        if let picture {
+        return view
+    }
+
+    /// iOS can forget the picture while the view is nowhere on the screen.
+    private func repeatLastPicture() {
+        if let picture = self.lock.withLock({ self.lastPicture }) {
             self.queue.add(picture)
         }
     }
@@ -119,6 +148,10 @@ final class VideoFeed: @unchecked Sendable {
             return
         }
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+            if renderer.status == .failed, !self.hasReportedFailure {
+                self.hasReportedFailure = true
+                CallLog.shared.write(.video, "iOS stopped showing a video: \(renderer.error?.localizedDescription ?? "no reason given"). Going on.", level: .warning)
+            }
             renderer.flush()
         }
         renderer.enqueue(sampleBuffer)
@@ -167,18 +200,53 @@ struct VideoFeedSurface: UIViewRepresentable {
     let feed: VideoFeed
     var style = Style.tile
 
-    func makeUIView(context: Context) -> VideoFeedView {
-        return VideoFeedView()
+    func makeUIView(context: Context) -> VideoFeedPlace {
+        return VideoFeedPlace()
     }
 
-    func updateUIView(_ view: VideoFeedView, context: Context) {
-        view.style = self.style
-        self.feed.attach(view)
+    func updateUIView(_ place: VideoFeedPlace, context: Context) {
+        place.show(self.feed.surface, style: self.style)
+    }
+}
+
+/// Where a video is shown. The place that came last has it; an earlier one does not take it back.
+final class VideoFeedPlace: UIView {
+    private weak var surface: VideoFeedView?
+
+    fileprivate func show(_ surface: VideoFeedView, style: VideoFeedSurface.Style) {
+        if self.surface !== surface {
+            if let old = self.surface, old.superview === self {
+                old.removeFromSuperview()
+            }
+            self.surface = surface
+            self.addSubview(surface)
+            self.setNeedsLayout()
+        }
+        if surface.superview === self {
+            surface.style = style
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let surface = self.surface, surface.superview === self {
+            surface.frame = self.bounds
+        }
     }
 }
 
 final class VideoFeedView: UIView {
     let displayLayer = AVSampleBufferDisplayLayer()
+    /// Called when the view comes onto the screen.
+    fileprivate var shownHandler: (() -> Void)?
+
+    var isMirrored = false {
+        didSet {
+            if self.isMirrored != oldValue {
+                self.setNeedsLayout()
+            }
+        }
+    }
 
     var shape = VideoShape() {
         didSet {
@@ -216,6 +284,13 @@ final class VideoFeedView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if self.window != nil {
+            self.shownHandler?()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         CATransaction.begin()
@@ -230,7 +305,8 @@ final class VideoFeedView: UIView {
             height: isSideways ? self.bounds.width : self.bounds.height
         )
         self.displayLayer.position = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
-        self.displayLayer.transform = CATransform3DMakeRotation(CGFloat(self.shape.rotation) * .pi / 180, 0, 0, 1)
+        let turned = CATransform3DMakeRotation(CGFloat(self.shape.rotation) * .pi / 180, 0, 0, 1)
+        self.displayLayer.transform = self.isMirrored ? CATransform3DConcat(turned, CATransform3DMakeScale(-1, 1, 1)) : turned
         CATransaction.commit()
     }
 }

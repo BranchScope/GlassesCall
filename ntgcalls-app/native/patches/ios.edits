@@ -107,8 +107,13 @@ The few places in ntgcalls that assume a computer whenever it is not Android.
         if (pixels <= kFullHdPixels) {
 #ifdef IS_IOS
             // WebRTC's own limits are for webcams. The glasses' pictures have been compressed once already, so leave more
-            // room, or little of them remains. Shared out by OutgoingVideoChannel::cap_bitrate.
-            return 4600000;
+            // room, or little of them remains. OutgoingVideoChannel::cap_bitrate shares this out between the sizes that are
+            // sent at once: up to three, but only two of the glasses' small pictures.
+            if (description.fps <= 15) {
+                // Low power mode.
+                return 2800000;
+            }
+            return pixels >= 1280 * 720 ? 4550000 : 6600000;
 #else
             return std::nullopt;
 #endif
@@ -121,7 +126,9 @@ The few places in ntgcalls that assume a computer whenever it is not Android.
 === REPLACE
 #ifdef IS_IOS
         // The glasses' pictures are so small that WebRTC sends two sizes of three: the second is the large one.
-        static constexpr std::array kLowerLayerMaxBitrates = {300000, 2000000};
+        static constexpr std::array kLowerLayerMaxBitrates = {300000, 3000000};
+        // When there are three, or in low power mode.
+        static constexpr std::array kSmallLowerLayerMaxBitrates = {250000, 900000};
 #else
         static constexpr std::array kLowerLayerMaxBitrates = {1200000, 3400000};
 #endif
@@ -162,4 +169,35 @@ The few places in ntgcalls that assume a computer whenever it is not Android.
         audio_options.audio_jitter_buffer_fast_accelerate = true;
         audio_options.audio_jitter_buffer_min_delay_ms = 50;
 #endif
+=== END
+
+=== FILE wrtc/src/interfaces/media/channels/outgoing_video_channel.cpp
+=== FIND
+            const int layer = std::max(std::min(kLowerLayerMaxBitrates[std::min(i, kLowerLayerMaxBitrates.size() - 1)], max_bitrate / 2 - lower_sum), 0);
+=== REPLACE
+#ifdef IS_IOS
+            const auto& limits = max_bitrate < 4600000 ? kSmallLowerLayerMaxBitrates : kLowerLayerMaxBitrates;
+#else
+            const auto& limits = kLowerLayerMaxBitrates;
+#endif
+            const int layer = std::max(std::min(limits[std::min(i, limits.size() - 1)], max_bitrate / 2 - lower_sum), 0);
+=== END
+
+=== FILE ntgcalls/src/instances/group_call.cpp
+=== FIND
+                {"maxHeight", 720},
+=== REPLACE
+#ifdef IS_IOS
+                {"maxHeight", ios_options::received_video_height.load()},
+#else
+                {"maxHeight", 720},
+#endif
+=== FIND
+namespace ntgcalls::instances {
+=== REPLACE
+#ifdef IS_IOS
+#include <ios_options.hpp>
+#endif
+
+namespace ntgcalls::instances {
 === END

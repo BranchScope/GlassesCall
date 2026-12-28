@@ -14,6 +14,7 @@
 #include <rtc_base/time_utils.h>
 
 #include "counting_audio_encoder.hpp"
+#include "ios_options.hpp"
 
 using ntgcalls::ConnectionInfo;
 using ntgcalls::NTgCalls;
@@ -251,6 +252,10 @@ namespace {
     _calls->set_stream_sources(kCallId, StreamManager::Mode::Capture, MediaDescription(audio_description(_soundBitrate), std::nullopt, _camera));
 }
 
+- (void)updatePlayback {
+    _calls->set_stream_sources(kCallId, StreamManager::Mode::Playback, MediaDescription(audio_description(), std::nullopt, video_description(0, 0, 0), video_description(0, 0, 0)));
+}
+
 - (instancetype)init {
     self = [super init];
     if (self) {
@@ -319,7 +324,7 @@ namespace {
         _hasCall = YES;
         _camera = std::nullopt;
         [self updateCapture];
-        _calls->set_stream_sources(kCallId, StreamManager::Mode::Playback, MediaDescription(audio_description(), std::nullopt, video_description(0, 0, 0), video_description(0, 0, 0)));
+        [self updatePlayback];
     });
     return created ? [NSString stringWithUTF8String:payload.c_str()] : nil;
 }
@@ -433,6 +438,16 @@ namespace {
         source = _calls->add_incoming_video(kCallId, userId, endpoint.UTF8String, sources);
     });
     return source;
+}
+
+- (void)setReceivedVideoHeight:(NSInteger)height {
+    if (ios_options::received_video_height.exchange(static_cast<int>(height)) == height || !_hasCall) {
+        return;
+    }
+    // ntgcalls tells Telegram the sizes again after this.
+    attempt(nil, [&] {
+        [self updatePlayback];
+    });
 }
 
 - (void)removeIncomingVideo:(NSString *)endpoint {

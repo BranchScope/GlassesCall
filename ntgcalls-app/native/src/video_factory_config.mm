@@ -22,7 +22,12 @@ namespace wrtc::video_factory {
                 return h264->GetSupportedFormats();
             },
             [h264](const webrtc::SdpVideoFormat& format) {
-                return std::make_unique<webrtc::SimulcastEncoderAdapter>(webrtc::CreateEnvironment(), h264.get(), nullptr, format);
+                // Unless the call asks for something else, WebRTC makes the simplest kind of H264. This one looks better
+                // at the same bitrate and has no pictures that wait for later ones, so it costs no delay. The video says itself
+                // what it is, so the receivers need not be told.
+                webrtc::SdpVideoFormat better = format;
+                better.parameters["profile-level-id"] = "640c1f";
+                return std::make_unique<webrtc::SimulcastEncoderAdapter>(webrtc::CreateEnvironment(), h264.get(), nullptr, better);
             }
         );
         decoders.emplace_back(webrtc::ObjCToNativeVideoDecoderFactory([[RTC_OBJC_TYPE(RTCVideoDecoderFactoryH264) alloc] init]));

@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// One video in the call: someone's camera or screen, or our glasses.
+/// One video in the call: someone's camera or screen, or our own.
 struct VideoTile: Identifiable {
-    static let glassesId = "glasses"
+    static let ownId = "own"
 
     let id: String
     let title: String
@@ -17,7 +17,7 @@ extension CallSession {
             return VideoTile(id: picture.id, title: picture.isScreen ? "\(name) (screen)" : name, feed: picture.feed, isScreen: picture.isScreen)
         }
         if self.isCameraOn {
-            tiles.insert(VideoTile(id: VideoTile.glassesId, title: "Ray-Ban Meta (you)", feed: self.glassesFeed, isScreen: false), at: 0)
+            tiles.insert(VideoTile(id: VideoTile.ownId, title: self.ownTitle, feed: self.ownFeed, isScreen: false), at: 0)
         }
         return tiles
     }
@@ -77,8 +77,8 @@ struct PicturesView: View {
     private func view(of tile: VideoTile) -> some View {
         VideoFeedSurface(feed: tile.feed)
             .overlay {
-                if tile.id == VideoTile.glassesId {
-                    GlassesMessage(glasses: self.session.glasses)
+                if tile.id == VideoTile.ownId {
+                    CameraMessage(session: self.session)
                 }
             }
             .overlay(alignment: .bottomLeading) {
@@ -109,29 +109,82 @@ struct PicturesView: View {
                 }
                 .accessibilityLabel("Show \(tile.title) on the whole screen")
             }
+            .overlay(alignment: .topLeading) {
+                if tile.id == VideoTile.ownId {
+                    CameraSwitch(session: self.session)
+                        .padding(6)
+                }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }
 
-/// What the glasses are doing while they send no picture.
-struct GlassesMessage: View {
-    let glasses: GlassesCamera
+/// The cameras to choose from, for a menu.
+struct CameraChoices: View {
+    let session: CallSession
+    /// Whether choosing one also turns it on.
+    var turnsOn = false
 
     var body: some View {
-        if let message = self.glasses.state.message {
+        Picker("Camera", selection: Binding(get: { self.session.cameraSource }, set: { source in
+            Task {
+                await self.session.use(source)
+                if self.turnsOn, !self.session.isCameraOn {
+                    await self.session.toggleCamera()
+                }
+            }
+        })) {
+            ForEach(CameraSource.allCases) { source in
+                Label(source.title, systemImage: source.image).tag(source)
+            }
+        }
+        .pickerStyle(.inline)
+        if self.session.cameraSource.isDouble {
+            Button("Swap large and small", systemImage: "arrow.up.arrow.down") {
+                self.session.swapCameras()
+            }
+        }
+    }
+}
+
+/// The small button on our own video.
+struct CameraSwitch: View {
+    let session: CallSession
+    var size: CGFloat = 28
+
+    var body: some View {
+        Menu {
+            CameraChoices(session: self.session)
+        } label: {
+            Image(systemName: "arrow.triangle.2.circlepath.camera")
+                .font(self.size > 30 ? .title3 : .caption)
+                .foregroundStyle(.white)
+                .frame(width: self.size, height: self.size)
+                .background(Color.black.opacity(0.5), in: Circle())
+        }
+        .accessibilityLabel("Switch camera")
+    }
+}
+
+/// What our camera is doing while it sends no picture.
+struct CameraMessage: View {
+    let session: CallSession
+
+    var body: some View {
+        if let message = self.session.cameraMessage {
             ZStack {
                 Color.black.opacity(0.75)
                 VStack(spacing: 12) {
-                    if case .connecting = self.glasses.state {
+                    if self.isBusy {
                         ProgressView()
                     }
                     Text(message)
                         .multilineTextAlignment(.center)
                         // The tile can be small.
                         .minimumScaleFactor(0.5)
-                    if case .failed = self.glasses.state {
+                    if self.canTryGlassesAgain {
                         Button("Try again") {
-                            self.glasses.start()
+                            self.session.glasses.start()
                         }
                         .buttonStyle(.bordered)
                     }
@@ -140,6 +193,23 @@ struct GlassesMessage: View {
             }
             .foregroundStyle(.white)
         }
+    }
+
+    private var isBusy: Bool {
+        if self.session.phoneCamera.state == .starting {
+            return true
+        }
+        if case .connecting = self.session.glasses.state {
+            return true
+        }
+        return false
+    }
+
+    private var canTryGlassesAgain: Bool {
+        if self.session.cameraSource.usesGlasses, case .failed = self.session.glasses.state {
+            return true
+        }
+        return false
     }
 }
 
@@ -172,8 +242,8 @@ struct PinnedView<Controls: View>: View {
                     }
                 }
                 .accessibilityLabel(self.tile.title)
-            if self.tile.id == VideoTile.glassesId {
-                GlassesMessage(glasses: self.session.glasses)
+            if self.tile.id == VideoTile.ownId {
+                CameraMessage(session: self.session)
             }
             if self.showsControls {
                 self.buttons
@@ -203,6 +273,9 @@ struct PinnedView<Controls: View>: View {
                     .font(.headline)
                     .lineLimit(1)
                 Spacer()
+                if self.tile.id == VideoTile.ownId {
+                    CameraSwitch(session: self.session, size: 44)
+                }
                 Button {
                     self.pin(nil)
                 } label: {

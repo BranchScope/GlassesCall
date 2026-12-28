@@ -74,11 +74,12 @@ jobs:
           cp -R "$RUNNER_TEMP/native-output/" ntgcalls-app/Frameworks/
           ls ntgcalls-app/Frameworks/NTGCalls.xcframework
 
+      # The two keys name the versions in project.yml. Its other lines do not matter here.
       - name: Keep the downloaded packages for next time
         uses: actions/cache@v6
         with:
           path: ${{ env.PACKAGES_DIR }}
-          key: packages-${{ hashFiles('ntgcalls-app/project.yml') }}
+          key: packages-tdlib-1.8.71-dat-1.2.0
           restore-keys: packages-
 
       # Most of the time goes into TDLib's Swift wrapper, which never changes. Contains no secrets: build-app.sh adds the
@@ -87,7 +88,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.BUILD_DIR }}
-          key: compiled-${{ hashFiles('ntgcalls-app/project.yml') }}
+          key: compiled-tdlib-1.8.71-dat-1.2.0
           restore-keys: compiled-
 
       - name: Build the app

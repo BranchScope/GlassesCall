@@ -54,7 +54,12 @@ struct CallView: View {
         }
         .onChange(of: session.glasses.state) {
             Task {
-                await session.glassesStateChanged()
+                await session.updateSending()
+            }
+        }
+        .onChange(of: session.phoneCamera.state) {
+            Task {
+                await session.updateSending()
             }
         }
         .onChange(of: session.phase) { _, phase in
@@ -114,7 +119,14 @@ struct CallView: View {
                 case .reconnecting:
                     Text("Reconnecting…")
                 case .connected:
-                    Text(self.session.peopleText)
+                    HStack(spacing: 6) {
+                        Text(self.session.peopleText)
+                        if self.session.isLowPower {
+                            Image(systemName: "leaf.fill")
+                                .foregroundStyle(.green)
+                                .accessibilityLabel("Low power mode")
+                        }
+                    }
                 case .ended:
                     Text("Ended")
                 }
@@ -198,12 +210,7 @@ struct CallView: View {
             self.control(self.session.isMuted ? "mic.slash.fill" : "mic.fill", label: self.session.isMuted ? "Unmute" : "Mute", isOn: !self.session.isMuted) {
                 await self.session.toggleMute()
             }
-            self.control("eyeglasses", label: self.glassesLabel, isOn: self.session.isCameraOn) {
-                await self.session.toggleCamera()
-            }
-            .overlay(alignment: .bottomTrailing) {
-                self.battery
-            }
+            self.cameraButton
             Button {
                 Task {
                     await self.session.leave()
@@ -219,9 +226,32 @@ struct CallView: View {
         }
     }
 
-    private var glassesLabel: String {
-        let label = self.session.isCameraOn ? "Stop glasses" : "Use glasses"
-        return self.session.glasses.battery.map { "\(label), battery \($0.level) %" } ?? label
+    /// A tap turns the camera on or off, holding it offers the others.
+    private var cameraButton: some View {
+        Menu {
+            CameraChoices(session: self.session, turnsOn: true)
+        } label: {
+            Image(systemName: self.session.cameraSource.image)
+                .font(.title2)
+                .frame(width: 56, height: 56)
+                .background(self.session.isCameraOn ? Color.white : Color.white.opacity(0.12), in: Circle())
+                .foregroundStyle(self.session.isCameraOn ? .black : .white)
+                .overlay(alignment: .bottomTrailing) {
+                    self.battery
+                }
+        } primaryAction: {
+            Task {
+                await self.session.toggleCamera()
+            }
+        }
+        .disabled(self.session.phase != .connected)
+        .accessibilityLabel(self.cameraLabel)
+        .accessibilityHint("Hold to choose another camera")
+    }
+
+    private var cameraLabel: String {
+        let label = self.session.isCameraOn ? "Turn the camera off" : "Turn the camera on: \(self.session.cameraSource.title)"
+        return self.session.glasses.battery.map { "\(label). Glasses' battery \($0.level) %" } ?? label
     }
 
     /// Small, inside the round button, below the glasses.

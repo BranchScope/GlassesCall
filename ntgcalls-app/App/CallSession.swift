@@ -40,8 +40,10 @@ final class CallSession: Identifiable {
     private(set) var microphone: CallAudio.Microphone = .phone
     /// Set only when it changes, so that the screen is not drawn again every second.
     private(set) var audioProblem: String?
-    /// The glasses are wanted. Whether pictures are arriving is in `glasses.state`.
+    /// Our video is wanted. Whether pictures are arriving is in `glasses.state` and `phoneCamera.state`.
     private(set) var isCameraOn = false
+    private(set) var cameraSource = CallSettings.saved.camera
+    private(set) var isLowPower = CallSettings.saved.isLowPower
     private(set) var participants: [Int64: Participant] = [:]
     private(set) var names: [Int64: String] = [:]
     /// Who is to be heard right now.
@@ -54,7 +56,8 @@ final class CallSession: Identifiable {
     private(set) var pictures: [RemotePicture] = []
     var problem: String?
 
-    @ObservationIgnored let glassesFeed: VideoFeed
+    @ObservationIgnored let ownFeed: VideoFeed
+    let phoneCamera = PhoneCamera()
     @ObservationIgnored let traffic = Traffic()
     @ObservationIgnored let videoStatistics = VideoStatistics()
     @ObservationIgnored private(set) var audioStatus = CallAudio.Status()
@@ -69,10 +72,16 @@ final class CallSession: Identifiable {
     @ObservationIgnored private let audio = CallAudio()
     @ObservationIgnored private let feeds = FeedTable()
     @ObservationIgnored private let videoGate = VideoGate()
+    @ObservationIgnored private let mixer = CameraMixer()
+    /// With two cameras, the iPhone's is the large one.
+    @ObservationIgnored private var isPhoneLarge = false
     /// Videos of the others that ntgcalls knows about, or is just being told about.
     @ObservationIgnored private var endpoints: Set<String> = []
     @ObservationIgnored private var connectionState: NTGConnectionState = .connecting
     @ObservationIgnored private var isSendingVideo = false
+    @ObservationIgnored private var sentFormat: VideoFormat?
+    /// What Telegram has been told about our video.
+    @ObservationIgnored private var isVideoAnnounced = false
     @ObservationIgnored private var isRejoining = false
     /// The glasses could not send their microphone with the video. Until they are turned on again, the one for calls takes over.
     @ObservationIgnored private var hasStreamSoundFailed = false
@@ -91,10 +100,11 @@ final class CallSession: Identifiable {
         let traffic = self.traffic
         let videoGate = self.videoGate
         let videoStatistics = self.videoStatistics
-        let glassesFeed = VideoFeed(shownHandler: {
+        let mixer = self.mixer
+        let ownFeed = VideoFeed(shownHandler: {
             videoStatistics.countShown()
         })
-        self.glassesFeed = glassesFeed
+        self.ownFeed = ownFeed
 
         // The app hands in sound and pictures itself, so ntgcalls neither has nor needs devices of its own.
         let harmless = ["No STUN server configured", "Unable to set playout device", "Failed to initialize recording"]
@@ -172,12 +182,23 @@ final class CallSession: Identifiable {
             traffic.countPicture()
         }
         // Has to return quickly: the glasses' software may wait for it before it delivers the next picture.
-        glasses.frameHandler = { pixelBuffer, time in
-            videoStatistics.countArrival(pixelBuffer, takenAt: time)
-            glassesFeed.show(pixelBuffer)
+        mixer.handler = { pixelBuffer in
+            ownFeed.show(pixelBuffer)
             if videoGate.isOpen, !sender.add(LatestPictureQueue.Picture(pixelBuffer: pixelBuffer, rotation: 0)) {
                 videoStatistics.countSkipped()
             }
+        }
+        glasses.frameHandler = { pixelBuffer, time in
+            if mixer.isLarge(.glasses) {
+                videoStatistics.countArrival(pixelBuffer, takenAt: time)
+            }
+            mixer.add(pixelBuffer, from: .glasses)
+        }
+        self.phoneCamera.frameHandler = { pixelBuffer, time in
+            if mixer.isLarge(.phone) {
+                videoStatistics.countArrival(pixelBuffer, takenAt: time)
+            }
+            mixer.add(pixelBuffer, from: .phone)
         }
         telegram.callHandler = { [weak self] id, state in
             if id == call.groupCallId {
@@ -191,9 +212,12 @@ final class CallSession: Identifiable {
         }
         glasses.size = self.settings.size
         glasses.soundRate = self.glassesSoundRate
+        self.setUpMixer()
         let bitrate = self.settings.soundBitrate.rawValue
+        let receivedHeight = self.settings.receivedVideoHeight
         self.engineQueue.async {
             try? engine.setSoundBitrate(bitrate)
+            engine.setReceivedVideoHeight(receivedHeight)
         }
     }
 
@@ -220,7 +244,7 @@ final class CallSession: Identifiable {
                 return
             }
             self.audio.start()
-            UIApplication.shared.isIdleTimerDisabled = true
+            UIApplication.shared.isIdleTimerDisabled = !self.isLowPower
 
             guard try await self.waitForConnection() else {
                 throw CallError(errorDescription: "The connection to the call could not be made.")
@@ -269,6 +293,7 @@ final class CallSession: Identifiable {
         }
         self.audioSource = audioSource
         let response = try await self.telegram.join(self.call.groupCallId, payload: payload, audioSource: audioSource, isMuted: self.isMuted, isVideoEnabled: self.isSendingVideo)
+        self.isVideoAnnounced = self.isSendingVideo
         guard !self.hasEnded else {
             // We left while Telegram was still letting us in.
             await self.telegram.leave(self.call.groupCallId)
@@ -310,6 +335,8 @@ final class CallSession: Identifiable {
         self.isCameraOn = false
         self.videoGate.isOpen = false
         self.videoStatistics.stop()
+        self.phoneCamera.stop()
+        self.phoneCamera.frameHandler = nil
         self.glasses.stop()
         self.glasses.frameHandler = nil
         self.glasses.soundHandler = nil
@@ -354,7 +381,7 @@ final class CallSession: Identifiable {
 
     /// Runs each time before the glasses begin to film, also after an interruption.
     private func prepareGlassesSound() async {
-        guard self.isCameraOn else {
+        guard self.isCameraOn, self.cameraSource.usesGlasses else {
             return
         }
         if self.microphone != self.glassesSound {
@@ -380,9 +407,9 @@ final class CallSession: Identifiable {
         }
     }
 
-    private func leaveGlassesSound() async {
+    private func leaveGlassesSound(mutes: Bool) async {
         self.mustUnmuteForGlasses = false
-        if self.wasUnmutedByGlasses, !self.isMuted {
+        if mutes, self.wasUnmutedByGlasses, !self.isMuted {
             // Otherwise the iPhone's microphone would be on without anybody asking for it.
             try? await self.setMuted(true)
         }
@@ -409,7 +436,7 @@ final class CallSession: Identifiable {
         guard self.settings != previous, !self.hasEnded else {
             return
         }
-        CallLog.shared.write(.app, "Settings changed: \(self.settings.size.rawValue) video, \(self.settings.sound.rawValue) sound, \(self.settings.soundRate.rawValue) Hz, echo removal \(self.settings.removesEcho ? "on" : "off"), up to \(self.settings.soundBitrate.rawValue / 1000) kbps to Telegram.")
+        CallLog.shared.write(.app, "Settings changed: low power mode \(self.settings.isLowPower ? "on" : "off"), \(self.settings.camera.title), \(self.settings.size.rawValue) video, \(self.settings.sound.rawValue) sound, \(self.settings.soundRate.rawValue) Hz, echo removal \(self.settings.removesEcho ? "on" : "off"), up to \(self.settings.soundBitrate.rawValue / 1000) kbps to Telegram.")
         if self.settings.soundBitrate != previous.soundBitrate {
             let bitrate = self.settings.soundBitrate.rawValue
             do {
@@ -424,70 +451,204 @@ final class CallSession: Identifiable {
                 self.microphone = await self.audio.use(.stream)
             }
         }
-        guard self.settings.size != previous.size || self.settings.sound != previous.sound || self.settings.soundRate != previous.soundRate else {
-            return
+        if self.settings.isLowPower != previous.isLowPower {
+            self.isLowPower = self.settings.isLowPower
+            UIApplication.shared.isIdleTimerDisabled = !self.isLowPower
+            let receivedHeight = self.settings.receivedVideoHeight
+            try? await self.onEngine { $0.setReceivedVideoHeight(receivedHeight) }
+            self.setUpMixer()
+            if self.isCameraOn, let position = self.cameraSource.phonePosition {
+                self.phoneCamera.start(position, isLowPower: self.isLowPower)
+            }
         }
-        self.hasStreamSoundFailed = false
-        self.glasses.size = self.settings.size
-        self.glasses.soundRate = self.glassesSoundRate
-        if self.isCameraOn {
-            // prepareGlassesSound changes the microphone before the glasses film again.
-            self.glasses.start()
+        if self.settings.size != previous.size || self.settings.sound != previous.sound || self.settings.soundRate != previous.soundRate {
+            self.hasStreamSoundFailed = false
+            self.glasses.size = self.settings.size
+            self.glasses.soundRate = self.glassesSoundRate
+            if self.isCameraOn, self.cameraSource.usesGlasses {
+                // prepareGlassesSound changes the microphone before the glasses film again.
+                self.glasses.start()
+            }
         }
+        if self.settings.camera != self.cameraSource {
+            await self.use(self.settings.camera)
+        }
+        await self.updateSending()
     }
+
+    // MARK: - Our video
 
     func toggleCamera() async {
         if self.isCameraOn {
-            CallLog.shared.write(.glasses, "You turned the glasses off.")
+            CallLog.shared.write(.video, "You turned the camera off.")
             self.isCameraOn = false
+            self.phoneCamera.stop()
             self.glasses.stop()
             self.videoStatistics.stop()
             await self.setSendingVideo(false)
-            await self.leaveGlassesSound()
+            if self.cameraSource.usesGlasses {
+                await self.leaveGlassesSound(mutes: true)
+            }
         } else {
-            CallLog.shared.write(.glasses, "You turned the glasses on.")
+            CallLog.shared.write(.video, "You turned the camera on: \(self.cameraSource.title).")
             self.isCameraOn = true
-            self.mustUnmuteForGlasses = true
-            self.hasStreamSoundFailed = false
-            self.glasses.soundRate = self.glassesSoundRate
+            self.setUpMixer()
             self.videoStatistics.start()
-            self.glasses.start()
+            if self.cameraSource.usesGlasses {
+                self.startGlasses()
+            }
+            if let position = self.cameraSource.phonePosition {
+                self.phoneCamera.start(position, isLowPower: self.isLowPower)
+            }
         }
+    }
+
+    private func startGlasses() {
+        self.mustUnmuteForGlasses = true
+        self.hasStreamSoundFailed = false
+        self.glasses.soundRate = self.glassesSoundRate
+        self.glasses.start()
+    }
+
+    /// Also for the next call. Does not turn the camera on.
+    func use(_ source: CameraSource) async {
+        let previous = self.cameraSource
+        self.cameraSource = source
+        self.settings.camera = source
+        UserDefaults.standard.set(source.rawValue, forKey: CallSettings.cameraKey)
+        self.setUpMixer()
+        guard self.isCameraOn, source != previous else {
+            return
+        }
+        CallLog.shared.write(.video, "You switched to: \(source.title).")
+        if source.phonePosition != previous.phonePosition {
+            if let position = source.phonePosition {
+                self.phoneCamera.start(position, isLowPower: self.isLowPower)
+            } else {
+                self.phoneCamera.stop()
+            }
+        }
+        if source.usesGlasses, !previous.usesGlasses {
+            self.startGlasses()
+        } else if !source.usesGlasses, previous.usesGlasses {
+            self.glasses.stop()
+            // Whoever was talking goes on talking, now into the iPhone.
+            await self.leaveGlassesSound(mutes: false)
+        }
+        await self.updateSending()
+    }
+
+    func swapCameras() {
+        self.isPhoneLarge.toggle()
+        self.setUpMixer()
+    }
+
+    private func setUpMixer() {
+        let source = self.cameraSource
+        if source.isDouble {
+            self.mixer.show(large: self.isPhoneLarge ? .phone : .glasses, small: self.isPhoneLarge ? .glasses : .phone, isLowPower: self.isLowPower)
+        } else {
+            self.mixer.show(large: source.usesGlasses ? .glasses : .phone, small: nil, isLowPower: self.isLowPower)
+        }
+        self.ownFeed.setMirrored(source == .front)
+    }
+
+    /// What to say in place of our picture, or nil when there is one.
+    var cameraMessage: String? {
+        if self.cameraSource.phonePosition != nil {
+            switch self.phoneCamera.state {
+            case .running:
+                return nil
+            case let .failed(text):
+                return text
+            case .paused:
+                return "The iPhone's camera pauses while you are in another app."
+            case .off, .starting:
+                return self.cameraSource.usesGlasses ? self.glasses.state.message : "Starting the camera…"
+            }
+        }
+        return self.glasses.state.message
+    }
+
+    var ownTitle: String {
+        // The iPhone's picture is there already, so there is no room for this in the middle.
+        if self.cameraSource.isDouble, self.cameraMessage == nil, let message = self.glasses.state.message {
+            return "You. \(message)"
+        }
+        return "You, \(self.cameraSource.title)"
     }
 
     /// The others see our video from the first picture on. Short gaps do not switch it off: every switch makes ntgcalls and
     /// Telegram set up the video again.
-    func glassesStateChanged() async {
-        switch self.glasses.state {
-        case .streaming:
-            await self.setSendingVideo(self.isCameraOn)
-        case .failed, .off:
+    func updateSending() async {
+        guard self.isCameraOn else {
             await self.setSendingVideo(false)
-        case .connecting, .paused:
-            break
+            return
+        }
+        if self.cameraSource.phonePosition != nil, self.phoneCamera.state == .running {
+            await self.setSendingVideo(true)
+            return
+        }
+        if self.cameraSource.usesGlasses {
+            switch self.glasses.state {
+            case .streaming:
+                await self.setSendingVideo(true)
+            case .failed, .off:
+                await self.setSendingVideo(false)
+            case .connecting, .paused:
+                break
+            }
+        } else {
+            switch self.phoneCamera.state {
+            case .running, .starting:
+                break
+            case .off, .paused, .failed:
+                await self.setSendingVideo(false)
+            }
         }
     }
 
+    /// The most that can come. ntgcalls takes the pictures as they are, but the bitrate depends on this.
+    private struct VideoFormat: Equatable {
+        let width: Int
+        let height: Int
+        let rate: Int
+    }
+
+    private var videoFormat: VideoFormat {
+        let rate = self.isLowPower ? 15 : 30
+        if self.cameraSource.phonePosition != nil {
+            return VideoFormat(width: 720, height: 1280, rate: rate)
+        }
+        return VideoFormat(width: GlassesCamera.Size.sharp.width, height: GlassesCamera.Size.sharp.height, rate: rate)
+    }
+
     private func setSendingVideo(_ isEnabled: Bool) async {
-        guard self.phase == .connected || self.phase == .reconnecting, self.isSendingVideo != isEnabled else {
+        let format = isEnabled ? self.videoFormat : nil
+        guard self.phase == .connected || self.phase == .reconnecting, self.isSendingVideo != isEnabled || self.sentFormat != format else {
             return
         }
         self.isSendingVideo = isEnabled
+        self.sentFormat = format
         self.videoGate.isOpen = false
         do {
             try await self.onEngine {
-                // The most that can come. ntgcalls takes the pictures as they are.
-                try $0.setVideo(enabled: isEnabled, width: GlassesCamera.Size.sharp.width, height: GlassesCamera.Size.sharp.height, framesPerSecond: 30)
+                try $0.setVideo(enabled: isEnabled, width: format?.width ?? 0, height: format?.height ?? 0, framesPerSecond: format?.rate ?? 0)
             }
             // Pressed again in the meantime?
-            guard self.isSendingVideo == isEnabled else {
+            guard self.isSendingVideo == isEnabled, self.sentFormat == format else {
                 return
             }
             self.videoGate.isOpen = isEnabled
+            guard self.isVideoAnnounced != isEnabled else {
+                return
+            }
             try await self.telegram.setVideoEnabled(self.call.groupCallId, isEnabled)
-            CallLog.shared.write(.video, isEnabled ? "The others can see your glasses' video now." : "Your video is off for the others.")
+            self.isVideoAnnounced = isEnabled
+            CallLog.shared.write(.video, isEnabled ? "The others can see your video now." : "Your video is off for the others.")
         } catch {
             self.isSendingVideo = false
+            self.sentFormat = nil
             self.videoGate.isOpen = false
             if !self.hasEnded {
                 CallLog.shared.write(.video, "The video could not be sent: \(error.localizedDescription)", level: .error)

@@ -32,14 +32,18 @@ In the call:
 - **People:** tap the row of names to see everyone in a list. Tap someone there to change their volume, from 0 to 200 %, or to mute them. Telegram remembers the volume. If you manage the call, both count for everyone; otherwise only for you. Whoever is speaking turns green.
 - **Videos:** all of them fit on the screen. Tap one, or its pin, to give it the whole screen. Then you can also turn the iPhone sideways, if its rotation lock is off. A tap shows or hides the buttons and the other videos, a double tap switches between the whole picture and a full screen.
 - **Other apps:** their sound plays along with the call. If something like a phone call takes the sound away, the app gets it back by itself, at the latest when you open it again.
-- **Battery:** the glasses button shows the charge of the glasses at its bottom right, once they are connected.
+- **Camera:** a tap on the camera button turns it on or off. Hold it, or tap the button on your own video, to choose the glasses, the iPhone's front or back camera, or the glasses together with one of them. iOS pauses the iPhone's camera while you are in another app; the glasses go on.
+- **Battery:** the camera button shows the charge of the glasses at its bottom right, once they are connected.
 
 The gear opens the settings, on the list of video chats and in a call. If you change the video or the microphone in a call, the video starts again, which takes a few seconds.
 
 | Setting | Choice | What it does |
 | --- | --- | --- |
-| Video | Smoother (default) | 360 x 640 at 30 pictures a second |
+| Low power mode | On or off | Uses all the choices marked with a leaf: the glasses' video at 360 x 640 and 15 pictures a second, studio sound at 16 kHz, 32 kbps to Telegram. The others' videos arrive smaller, and the screen may switch itself off |
+| Camera | Glasses, front, back, or two | Two cameras become one video, with the second as a small picture in it |
+| Glasses' video | Smoother (default) | 360 x 640 at 30 pictures a second |
 | | Sharper | 504 x 896 at 15 |
+| | Low power | 360 x 640 at 15 |
 | Sound while the glasses film | Glasses, studio (default) | The glasses' microphone at up to 48 kHz inside the video, and full quality in your ears. Experimental at Meta. The others also hear what is around you. If it does not work, the app goes back to voice |
 | | Glasses, voice | One voice at 16 kHz in both directions, as in a phone call. Keeps the sounds around you out |
 | | iPhone, call in the glasses | 48 kHz from the iPhone, full quality in your ears. Turn the microphone on yourself |

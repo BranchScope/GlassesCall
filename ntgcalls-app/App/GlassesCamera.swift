@@ -37,12 +37,14 @@ final class GlassesCamera {
         case smooth
         /// 504 x 896
         case sharp
+        /// 360 x 640, with half the pictures: less work for the glasses and for Bluetooth
+        case saver
 
         var width: Int { return self == .sharp ? 504 : 360 }
         var height: Int { return self == .sharp ? 896 : 640 }
         /// Pictures a second. Measured on an iPhone 16 Pro with sound on the same Bluetooth connection: the large picture
         /// broke down at 24 after half a minute and held at 15. The small one at 30 is as many pixels as that.
-        var rate: Int { return self == .sharp ? 15 : 30 }
+        var rate: Int { return self == .smooth ? 30 : 15 }
         fileprivate var resolution: StreamingResolution { return self == .sharp ? .medium : .low }
     }
 
@@ -133,15 +135,16 @@ final class GlassesCamera {
 
     /// Runs while a call is on the screen. Also works before the camera is on, once the glasses have been linked.
     func watchBattery() async {
+        UIDevice.current.isBatteryMonitoringEnabled = true
         var loggedLevel: Int?
         while !Task.isCancelled {
             let battery = self.readBattery()
             if self.battery != battery {
                 self.battery = battery
             }
-            if let battery, loggedLevel.map({ abs($0 - battery.level) >= 10 }) ?? true {
+            if let battery, loggedLevel.map({ abs($0 - battery.level) >= 2 }) ?? true {
                 loggedLevel = battery.level
-                CallLog.shared.write(.glasses, "The glasses' battery is at \(battery.level) %\(battery.isCharging ? ", charging" : "").")
+                CallLog.shared.write(.glasses, "The glasses' battery is at \(battery.level) %\(battery.isCharging ? ", charging" : ""), the iPhone's at \(Int((UIDevice.current.batteryLevel * 100).rounded())) %.")
             }
             try? await Task.sleep(for: .seconds(5))
         }

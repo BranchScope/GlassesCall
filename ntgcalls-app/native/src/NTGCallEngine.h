@@ -70,6 +70,9 @@ __attribute__((visibility("default")))
 /// The numbers of those who are speaking now. Can be asked for on any thread.
 @property (nonatomic, readonly) NSArray<NSNumber *> *speakingSources;
 
+/// How large the others' videos may arrive, at most 720. Smaller ones take less of the battery.
+- (void)setReceivedVideoHeight:(NSInteger)height NS_SWIFT_NAME(setReceivedVideoHeight(_:));
+
 /// Returns 0 when it did not work.
 - (uint32_t)addIncomingVideoFromUser:(int64_t)userId
                             endpoint:(NSString *)endpoint
