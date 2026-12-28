@@ -30,7 +30,8 @@ You join muted, with the iPhone's sound. Turning on the glasses switches the sou
 In the call:
 
 - **People:** tap the row of names to see everyone in a list. Tap someone there to change their volume, from 0 to 200 %, or to mute them. Telegram remembers the volume. If you manage the call, both count for everyone; otherwise only for you. Whoever is speaking turns green.
-- **Videos:** all of them fit on the screen. Tap one, or its pin, to make it large; the others move into a strip below it.
+- **Videos:** all of them fit on the screen. Tap one, or its pin, to give it the whole screen. Then you can also turn the iPhone sideways, if its rotation lock is off. A tap shows or hides the buttons and the other videos, a double tap switches between the whole picture and a full screen.
+- **Other apps:** their sound plays along with the call. If something like a phone call takes the sound away, the app gets it back by itself, at the latest when you open it again.
 - **Battery:** the glasses button shows the charge of the glasses at its bottom right, once they are connected.
 
 The gear opens the settings, on the list of video chats and in a call. If you change the video or the microphone in a call, the video starts again, which takes a few seconds.

@@ -7,19 +7,41 @@ struct CallView: View {
     @State private var isShowingParticipants = false
     @State private var isShowingLog = false
     @State private var isShowingSettings = false
+    /// The video that has the whole screen. Counts again when it goes off and comes back.
+    @State private var pinnedId: String?
 
     var body: some View {
         @Bindable var session = self.session
 
-        VStack(spacing: 12) {
-            self.header
-            PicturesView(session: session)
-            self.participants
-            self.controls
+        let pinned = session.videoTiles.first { $0.id == self.pinnedId }
+
+        ZStack {
+            Color.black
+                .ignoresSafeArea()
+            if let pinned {
+                PinnedView(session: session, tile: pinned) { tile in
+                    self.pinnedId = tile?.id
+                } controls: {
+                    self.controls
+                }
+            } else {
+                VStack(spacing: 12) {
+                    self.header
+                    PicturesView(session: session) { tile in
+                        self.pinnedId = tile.id
+                    }
+                    self.participants
+                    self.controls
+                }
+                .padding()
+            }
         }
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black)
+        .onChange(of: pinned != nil) { _, isPinned in
+            ScreenRotation.isAllowed = isPinned
+        }
+        .onDisappear {
+            ScreenRotation.isAllowed = false
+        }
         .environment(\.colorScheme, .dark)
         .task {
             await session.join()

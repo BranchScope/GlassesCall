@@ -1,6 +1,7 @@
 #import "NTGCallEngine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -188,9 +189,18 @@ namespace {
             NSMutableData* result = [NSMutableData dataWithLength:kSamplesPerPiece * sizeof(int16_t)];
             auto* output = static_cast<int16_t*>(result.mutableBytes);
             for (size_t i = 0; i < kSamplesPerPiece; i++) {
-                output[i] = static_cast<int16_t>(std::clamp<float>(sum[i], INT16_MIN, INT16_MAX));
+                output[i] = static_cast<int16_t>(limit(sum[i]));
             }
             return result;
+        }
+
+    private:
+        // Several people at once, or someone made louder, can be too much. Rounds that off instead of cutting it.
+        static float limit(const float sample) {
+            constexpr float kFree = 26000;
+            constexpr float kRest = 32767 - kFree;
+            const float size = std::abs(sample);
+            return size <= kFree ? sample : std::copysign(kFree + kRest * std::tanh((size - kFree) / kRest), sample);
         }
     };
 

@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct GlassesCallApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var telegram = TelegramService()
     @State private var glasses = GlassesCamera()
 

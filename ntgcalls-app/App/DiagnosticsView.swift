@@ -62,6 +62,8 @@ struct DiagnosticsView: View {
                 Row("Pieces refused", "\(traffic.refused)"),
                 Row("Last error", traffic.error ?? "none"),
                 Row("Pieces from the others", "\(traffic.received)"),
+                Row("Gaps in your ears", "\(audio.gaps)"),
+                Row("Kept in reserve", "\(audio.reserve) ms"),
                 Row("Pictures sent", "\(traffic.pictures)"),
                 Row("Muted here", self.session.isMuted ? "yes" : "no"),
             ]),

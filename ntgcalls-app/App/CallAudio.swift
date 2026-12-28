@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import NTGCalls
 import os
+import UIKit
 
 /// The phone's side of the sound: microphone in, the others out. Both directions are 48 kHz, one channel, 16 bit, in
 /// pieces of 10 ms, as ntgcalls wants it.
@@ -53,6 +54,10 @@ final class CallAudio: @unchecked Sendable {
         /// What goes to Telegram and what may, in kilobits a second.
         var sentBitrate = 0
         var allowedBitrate = 0
+        /// Holes in the others' sound since the call began, because it came too late.
+        var gaps = 0
+        /// How much of it is kept ready against that, in milliseconds.
+        var reserve = 0
         var restarts = 0
         var problem: String?
     }
@@ -70,7 +75,7 @@ final class CallAudio: @unchecked Sendable {
     /// Called with the microphone that is really in use, on the queue above.
     var microphoneHandler: ((Microphone) -> Void)?
 
-    private let playback = SampleQueue(capacity: Int(CallAudio.sampleRate) / 2)
+    private let playback = SampleQueue()
     private let meter = SoundMeter()
 
     // Used on the queue only.
@@ -81,6 +86,9 @@ final class CallAudio: @unchecked Sendable {
     private var microphone: Microphone = .phone
     private var isRunning = false
     private var isInterrupted = false
+    /// iOS does not let us have the sound now. It says so in the background when another app has it. Try again until it does.
+    private var isWaitingForSound = false
+    private var nextAttempt = 0.0
     private var isResumePlanned = false
     private var resumeTimes: [Double] = []
     private var inputFormat: AVAudioFormat?
@@ -201,6 +209,8 @@ final class CallAudio: @unchecked Sendable {
                 let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                 audio.isInterrupted = type == AVAudioSession.InterruptionType.began.rawValue
                 if audio.isInterrupted {
+                    // iOS does not always say when it is over.
+                    audio.nextAttempt = ProcessInfo.processInfo.systemUptime + 4
                     CallLog.shared.write(.sound, "Something else took over the sound, for example a phone call.", level: .warning)
                 } else {
                     audio.attempts = 0
@@ -209,6 +219,12 @@ final class CallAudio: @unchecked Sendable {
             },
             self.on(AVAudioSession.mediaServicesWereResetNotification) { audio, _ in
                 audio.restart("iOS reset its sound system")
+            },
+            self.on(UIApplication.didBecomeActiveNotification) { audio, _ in
+                if audio.isWaitingForSound || audio.isInterrupted || !audio.engine.isRunning {
+                    audio.attempts = 0
+                    audio.restart("the app is on the screen again")
+                }
             },
         ]
     }
@@ -274,7 +290,12 @@ final class CallAudio: @unchecked Sendable {
         self.secondsWithoutSound = reading.pieces == self.piecesAtLastCheck ? self.secondsWithoutSound + 1 : 0
         self.piecesAtLastCheck = reading.pieces
 
-        if self.microphone == .bluetooth, !self.isInterrupted {
+        if self.isWaitingForSound || self.isInterrupted, ProcessInfo.processInfo.systemUptime >= self.nextAttempt {
+            self.nextAttempt = ProcessInfo.processInfo.systemUptime + 3
+            self.restart("the sound may be free again")
+        }
+
+        if self.microphone == .bluetooth, !self.isInterrupted, !self.isWaitingForSound {
             let hasHeadset = AVAudioSession.sharedInstance().currentRoute.inputs.contains { $0.portType == .bluetoothHFP }
             self.secondsWithoutHeadset = hasHeadset ? 0 : self.secondsWithoutHeadset + 1
             if self.secondsWithoutHeadset >= 3 {
@@ -286,9 +307,10 @@ final class CallAudio: @unchecked Sendable {
         }
 
         // The glasses' video brings its own sound, and GlassesCamera looks after it.
-        if !self.isInterrupted, !self.isResumePlanned, self.microphone != .stream {
+        if !self.isInterrupted, !self.isWaitingForSound, !self.isResumePlanned, self.microphone != .stream {
             if self.secondsWithoutSound >= 4 {
-                if self.attempts < 6 {
+                // Never stop trying, only try less often.
+                if self.attempts < 6 || self.secondsWithoutSound >= 30 {
                     self.attempts += 1
                     self.wantsEchoRemoval.toggle()
                     self.restart("the microphone delivers nothing")
@@ -350,6 +372,13 @@ final class CallAudio: @unchecked Sendable {
             : String(format: "Your sound goes to Telegram at %.0f kbps (Opus, up to %d allowed).", sentBitrate(from: start, to: count), self.status.allowedBitrate)
         let recorded = String(format: "From the microphone come %.0f kbps, not compressed (%d Hz).", recordedBitrate, self.status.sampleRate)
         CallLog.shared.write(.sound, "\(sent) \(recorded)")
+
+        let played = self.playback.takeReading()
+        self.status.gaps += played.gaps
+        self.status.reserve = played.reserve
+        if played.hasSound {
+            CallLog.shared.write(.sound, "In your ears: \(played.gaps) gaps, \(played.reserve) ms in reserve. The others' sound came at most \(played.longestWait) ms apart and is played \(played.request) ms at a time.", level: played.gaps > 2 ? .warning : .info)
+        }
     }
 
     private func checkEcho() {
@@ -378,8 +407,18 @@ final class CallAudio: @unchecked Sendable {
             self.raiseInputGain()
             try self.startEngine()
             self.status.problem = nil
+            self.isInterrupted = false
+            self.isWaitingForSound = false
             let seconds = ProcessInfo.processInfo.systemUptime - start
-            CallLog.shared.write(.sound, "Sound started because \(reason): \(Self.describeRoute()), \(self.status.sampleRate) Hz, echo removal \(self.status.removesEcho ? "on" : "off"). " + String(format: "It took %.2f seconds.", seconds))
+            CallLog.shared.write(.sound, "Sound started because \(reason): \(Self.describeRoute()), \(self.status.sampleRate) Hz, echo removal \(self.status.removesEcho ? "on" : "off"), played at \(Int(AVAudioSession.sharedInstance().sampleRate)) Hz. " + String(format: "It took %.2f seconds.", seconds))
+        } catch where Self.isTaken(error) {
+            // Not the fault of this microphone, so keep it.
+            if !self.isWaitingForSound {
+                CallLog.shared.write(.sound, "Another app has the sound, and iOS does not let us have it now (\((error as NSError).code)). Trying again every few seconds.", level: .warning)
+            }
+            self.isWaitingForSound = true
+            self.nextAttempt = ProcessInfo.processInfo.systemUptime + 3
+            self.status.problem = "Another app has the sound."
         } catch where self.microphone != .phone {
             CallLog.shared.write(.sound, "It is not possible to use \(self.microphone.name): \(error.localizedDescription) Using the iPhone.", level: .warning)
             self.microphone = .phone
@@ -392,6 +431,15 @@ final class CallAudio: @unchecked Sendable {
         self.updateRoute()
         self.statusHandler?(self.status)
         self.microphoneHandler?(self.microphone)
+    }
+
+    private static func isTaken(_ error: any Error) -> Bool {
+        switch AVAudioSession.ErrorCode(rawValue: (error as NSError).code) {
+        case .cannotInterruptOthers, .cannotStartPlaying, .cannotStartRecording, .insufficientPriority, .isBusy, .siriIsRecording:
+            return true
+        default:
+            return false
+        }
     }
 
     private func updateRoute() {
@@ -410,16 +458,18 @@ final class CallAudio: @unchecked Sendable {
 
     private func configureSession() throws {
         let session = AVAudioSession.sharedInstance()
-        // Small pieces, little delay. iOS takes what the hardware can do.
-        try? session.setPreferredIOBufferDuration(0.01)
+        // Small pieces, little delay. iOS takes what the hardware can do. Over Bluetooth the delay is long anyway, and
+        // larger pieces are safer.
+        try? session.setPreferredIOBufferDuration(self.microphone == .stream ? 0.02 : 0.01)
+        // All of them mix with other apps. Otherwise any video or song elsewhere would end the sound of the call.
         switch self.microphone {
         case .phone:
             // Not the modes videoChat or voiceChat: they let iOS pick a Bluetooth microphone. With the glasses connected
             // that is theirs, and Meta says it can fail without a word when their camera is running.
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .mixWithOthers])
             try session.setActive(true)
         case .bluetooth:
-            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP])
+            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP, .mixWithOthers])
             try session.setActive(true)
             // It can take a moment until iOS lists it.
             var headset: AVAudioSessionPortDescription?
@@ -434,7 +484,7 @@ final class CallAudio: @unchecked Sendable {
             }
             try session.setPreferredInput(headset)
         case .phoneWithHeadset:
-            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothA2DP])
+            try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothA2DP, .mixWithOthers])
             try session.setActive(true)
             if let microphone = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
                 try session.setPreferredInput(microphone)
@@ -447,7 +497,7 @@ final class CallAudio: @unchecked Sendable {
             }
         case .stream:
             // Recording through iOS would switch the glasses to the quality of a phone call.
-            try session.setCategory(.playback, mode: .default)
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
         }
     }
@@ -848,27 +898,67 @@ private final class SoundMeter: @unchecked Sendable {
         return self.reading.withLock { $0 }
     }
 }
-/// Holds what has arrived until the loudspeaker asks for it. Drops the oldest sound when too much piles up, so that the
-/// call does not fall behind.
+
+/// Holds what has arrived until the loudspeaker asks for it. The others' sound comes unevenly, so some is kept in reserve:
+/// more after every hole, and less again when all is well. The clocks of the two sides also differ a little. Before that
+/// makes a hole or a delay, a moment is played twice or left out, blended so that it is hard to hear.
 private final class SampleQueue: @unchecked Sendable {
-    /// More than this is a delay that nobody needs. Then only the newest stays.
-    private static let mostSamples = 12_000
-    private static let samplesToKeep = 4_800
+    struct Reading {
+        var gaps = 0
+        var reserve = 0
+        var longestWait = 0
+        var request = 0
+        var hasSound = false
+    }
+
+    // In samples of 48 kHz.
+    private static let capacity = 48_000
+    private static let smallestReserve = 1_200
+    private static let largestReserve = 7_200
+    private static let blend = 240
+    /// More than this is a delay that nobody needs.
+    private static let mostSamples = 14_400
+    /// Quieter is silence, and a hole in it does not matter.
+    private static let audible: Float = 0.003
 
     private struct Storage {
-        var samples: [Float]
+        var samples = [Float](repeating: 0, count: SampleQueue.capacity)
         var start = 0
         var count = 0
+        /// Waits until there is enough in reserve.
+        var isFilling = true
+        var mustFadeIn = false
+        var reserve = SampleQueue.smallestReserve
+        /// The least that was left after a request in the last second.
+        var leastLeft = Int.max
+        var samplesSinceCheck = 0
+        var calmSeconds = 0
+        var lastSample: Float = 0
+        var peak: Float = 0
+        var lastWrite = 0.0
+        var reading = Reading()
+
+        subscript(index: Int) -> Float {
+            return self.samples[(self.start + index) % self.samples.count]
+        }
+
+        mutating func drop(_ number: Int) {
+            self.start = (self.start + number) % self.samples.count
+            self.count -= number
+        }
     }
 
-    private let storage: OSAllocatedUnfairLock<Storage>
-
-    init(capacity: Int) {
-        self.storage = OSAllocatedUnfairLock(uncheckedState: Storage(samples: [Float](repeating: 0, count: capacity)))
-    }
+    private let storage = OSAllocatedUnfairLock(uncheckedState: Storage())
 
     func write(_ data: Data) {
+        let now = ProcessInfo.processInfo.systemUptime
         self.storage.withLockUnchecked { storage in
+            let wait = now - storage.lastWrite
+            storage.lastWrite = now
+            // After a longer pause, nobody was there to be heard.
+            if wait < 1 {
+                storage.reading.longestWait = max(storage.reading.longestWait, Int(wait * 1000))
+            }
             let capacity = storage.samples.count
             data.withUnsafeBytes { bytes in
                 for sample in bytes.bindMemory(to: Int16.self) {
@@ -880,10 +970,6 @@ private final class SampleQueue: @unchecked Sendable {
                     }
                 }
             }
-            if storage.count > Self.mostSamples {
-                storage.start = (storage.start + storage.count - Self.samplesToKeep) % capacity
-                storage.count = Self.samplesToKeep
-            }
         }
     }
 
@@ -891,21 +977,124 @@ private final class SampleQueue: @unchecked Sendable {
         self.storage.withLockUnchecked { storage in
             storage.start = 0
             storage.count = 0
+            storage.isFilling = true
+            storage.leastLeft = Int.max
+            storage.samplesSinceCheck = 0
+            storage.lastSample = 0
+        }
+    }
+
+    /// What has happened since the last time.
+    func takeReading() -> Reading {
+        return self.storage.withLockUnchecked { storage in
+            var reading = storage.reading
+            reading.reserve = storage.reserve * 1000 / Int(CallAudio.sampleRate)
+            storage.reading = Reading()
+            return reading
         }
     }
 
     func read(into output: UnsafeMutablePointer<Float>, count: Int) {
         self.storage.withLockUnchecked { storage in
-            let capacity = storage.samples.count
-            let available = min(count, storage.count)
-            for index in 0 ..< available {
-                output[index] = storage.samples[(storage.start + index) % capacity]
+            storage.reading.request = count * 1000 / Int(CallAudio.sampleRate)
+            if storage.isFilling {
+                guard storage.count >= count + storage.reserve + 480 else {
+                    Self.fadeOut(storage.lastSample, output, from: 0, to: count)
+                    storage.lastSample = 0
+                    return
+                }
+                storage.isFilling = false
+                storage.mustFadeIn = true
             }
-            for index in available ..< count {
-                output[index] = 0
+            if storage.count >= count {
+                Self.play(&storage, output, count)
+            } else {
+                Self.playRest(&storage, output, count)
             }
-            storage.start = (storage.start + available) % capacity
-            storage.count -= available
+            var peak: Float = 0
+            for index in 0 ..< count {
+                peak = max(peak, abs(output[index]))
+            }
+            storage.peak = max(peak, storage.peak * 0.5)
+            if peak > Self.audible {
+                storage.reading.hasSound = true
+            }
+        }
+    }
+
+    private static func play(_ storage: inout Storage, _ output: UnsafeMutablePointer<Float>, _ count: Int) {
+        var skipped = 0
+        var repeated = 0
+        if storage.samplesSinceCheck >= Int(CallAudio.sampleRate) {
+            if storage.leastLeft > storage.reserve + 1_440 {
+                skipped = storage.leastLeft - storage.reserve
+            } else if storage.leastLeft < storage.reserve / 2, count >= 2 * self.blend {
+                repeated = self.blend
+            }
+            storage.calmSeconds += 1
+            if storage.calmSeconds >= 60 {
+                storage.calmSeconds = 0
+                storage.reserve = max(storage.reserve - self.blend, self.smallestReserve)
+            }
+            storage.samplesSinceCheck = 0
+            storage.leastLeft = Int.max
+        }
+        if storage.count - count > self.mostSamples {
+            skipped = storage.count - count - storage.reserve
+            repeated = 0
+        }
+        skipped = min(skipped, storage.count - count)
+
+        let blend = min(self.blend, count)
+        for index in 0 ..< count {
+            var sample: Float
+            if skipped > 0 {
+                let new = storage[index + skipped]
+                let share = Float(index) / Float(blend)
+                sample = index < blend ? storage[index] * (1 - share) + new * share : new
+            } else if repeated > 0, index >= repeated {
+                let old = storage[index - repeated]
+                let share = Float(index - repeated) / Float(blend)
+                sample = index < repeated + blend ? storage[index] * (1 - share) + old * share : old
+            } else {
+                sample = storage[index]
+            }
+            if storage.mustFadeIn, index < blend {
+                sample *= Float(index) / Float(blend)
+            }
+            output[index] = sample
+        }
+        storage.mustFadeIn = false
+        storage.lastSample = output[count - 1]
+        storage.drop(count + skipped - repeated)
+        storage.leastLeft = min(storage.leastLeft, storage.count)
+        storage.samplesSinceCheck += count
+    }
+
+    /// There is not enough. Plays what is there and lets it fade away instead of breaking off.
+    private static func playRest(_ storage: inout Storage, _ output: UnsafeMutablePointer<Float>, _ count: Int) {
+        let available = storage.count
+        for index in 0 ..< available {
+            output[index] = storage[index]
+        }
+        self.fadeOut(available > 0 ? output[available - 1] : storage.lastSample, output, from: available, to: count)
+        if storage.peak > self.audible {
+            storage.reading.gaps += 1
+            storage.reserve = min(storage.reserve + 960, self.largestReserve)
+            storage.calmSeconds = 0
+        }
+        storage.drop(available)
+        storage.lastSample = 0
+        storage.isFilling = true
+        storage.leastLeft = Int.max
+        storage.samplesSinceCheck = 0
+    }
+
+    private static func fadeOut(_ sample: Float, _ output: UnsafeMutablePointer<Float>, from start: Int, to end: Int) {
+        let length = min(self.blend, end - start)
+        for index in start ..< end {
+            let step = index - start
+            output[index] = step < length ? sample * (1 - Float(step + 1) / Float(length)) : 0
         }
     }
 }

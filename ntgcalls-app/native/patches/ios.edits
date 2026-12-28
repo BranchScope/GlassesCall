@@ -147,3 +147,19 @@ The few places in ntgcalls that assume a computer whenever it is not Android.
             return builtin_->Create(env, format, options);
 #endif
 === END
+
+=== FILE wrtc/src/interfaces/media/channels/incoming_audio_channel.cpp
+=== FIND
+        audio_options.audio_jitter_buffer_fast_accelerate = true;
+        audio_options.audio_jitter_buffer_min_delay_ms = 50;
+=== REPLACE
+#ifdef IS_IOS
+        // The glasses' Bluetooth and Wi-Fi share the air, so packets arrive unevenly. A little more delay costs less than
+        // speech that is sped up and patched all the time.
+        audio_options.audio_jitter_buffer_fast_accelerate = false;
+        audio_options.audio_jitter_buffer_min_delay_ms = 100;
+#else
+        audio_options.audio_jitter_buffer_fast_accelerate = true;
+        audio_options.audio_jitter_buffer_min_delay_ms = 50;
+#endif
+=== END

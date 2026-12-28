@@ -63,7 +63,9 @@ final class VideoFeed: @unchecked Sendable {
     private let lock = NSLock()
     private weak var view: VideoFeedView?
     private var renderer: AVSampleBufferVideoRenderer?
-    private var rotation = 0
+    private var shape = VideoShape()
+    /// Shown again at once in a new view. A shared screen can go without a new picture for long.
+    private var lastPicture: LatestPictureQueue.Picture?
     private let shownHandler: (() -> Void)?
     private lazy var queue = LatestPictureQueue(label: "video-feed") { [weak self] picture in
         self?.render(picture)
@@ -82,24 +84,34 @@ final class VideoFeed: @unchecked Sendable {
     @MainActor
     fileprivate func attach(_ view: VideoFeedView) {
         let renderer = view.displayLayer.sampleBufferRenderer
-        let rotation = self.lock.withLock {
+        let (shape, picture) = self.lock.withLock {
+            let isNew = self.view !== view
             self.view = view
             self.renderer = renderer
-            return self.rotation
+            return (self.shape, isNew ? self.lastPicture : nil)
         }
-        view.rotation = rotation
+        view.shape = shape
+        if let picture {
+            self.queue.add(picture)
+        }
     }
 
     private func render(_ picture: LatestPictureQueue.Picture) {
-        let (renderer, isTurned) = self.lock.withLock {
-            let isTurned = self.rotation != picture.rotation
-            self.rotation = picture.rotation
-            return (self.renderer, isTurned)
+        let shape = VideoShape(
+            width: CVPixelBufferGetWidth(picture.pixelBuffer),
+            height: CVPixelBufferGetHeight(picture.pixelBuffer),
+            rotation: picture.rotation
+        )
+        let (renderer, isChanged) = self.lock.withLock {
+            let isChanged = self.shape != shape
+            self.shape = shape
+            self.lastPicture = picture
+            return (self.renderer, isChanged)
         }
-        if isTurned {
+        if isChanged {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self.lock.withLock { self.view }?.rotation = picture.rotation
+                    self.lock.withLock { self.view }?.shape = shape
                 }
             }
         }
@@ -132,14 +144,35 @@ final class VideoFeed: @unchecked Sendable {
     }
 }
 
+struct VideoShape: Equatable {
+    var width = 0
+    var height = 0
+    /// In degrees, clockwise.
+    var rotation = 0
+
+    var isSideways: Bool { return self.rotation % 180 != 0 }
+    /// As it is seen, after turning.
+    var isUpright: Bool { return self.isSideways ? self.width > self.height : self.height > self.width }
+}
+
 struct VideoFeedSurface: UIViewRepresentable {
+    enum Style: Equatable {
+        /// The whole picture, with bars where it does not fit.
+        case tile
+        /// An upright video fills the upright screen, which cuts off a little at the sides. Everything else is shown whole.
+        /// `neverCuts` is for shared screens, which may have text at the sides. `isSwitched` turns all of that around.
+        case wholeScreen(neverCuts: Bool, isSwitched: Bool)
+    }
+
     let feed: VideoFeed
+    var style = Style.tile
 
     func makeUIView(context: Context) -> VideoFeedView {
         return VideoFeedView()
     }
 
     func updateUIView(_ view: VideoFeedView, context: Context) {
+        view.style = self.style
         self.feed.attach(view)
     }
 }
@@ -147,12 +180,28 @@ struct VideoFeedSurface: UIViewRepresentable {
 final class VideoFeedView: UIView {
     let displayLayer = AVSampleBufferDisplayLayer()
 
-    var rotation = 0 {
+    var shape = VideoShape() {
         didSet {
-            if self.rotation != oldValue {
+            if self.shape != oldValue {
                 self.setNeedsLayout()
             }
         }
+    }
+
+    var style = VideoFeedSurface.Style.tile {
+        didSet {
+            if self.style != oldValue {
+                self.setNeedsLayout()
+            }
+        }
+    }
+
+    private var fills: Bool {
+        guard case let .wholeScreen(neverCuts, isSwitched) = self.style else {
+            return false
+        }
+        let fillsAtFirst = !neverCuts && self.shape.isUpright && self.bounds.height > self.bounds.width
+        return fillsAtFirst != isSwitched
     }
 
     override init(frame: CGRect) {
@@ -171,7 +220,8 @@ final class VideoFeedView: UIView {
         super.layoutSubviews()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let isSideways = self.rotation % 180 != 0
+        let isSideways = self.shape.isSideways
+        self.displayLayer.videoGravity = self.fills ? .resizeAspectFill : .resizeAspect
         self.displayLayer.transform = CATransform3DIdentity
         self.displayLayer.bounds = CGRect(
             x: 0,
@@ -180,7 +230,7 @@ final class VideoFeedView: UIView {
             height: isSideways ? self.bounds.width : self.bounds.height
         )
         self.displayLayer.position = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
-        self.displayLayer.transform = CATransform3DMakeRotation(CGFloat(self.rotation) * .pi / 180, 0, 0, 1)
+        self.displayLayer.transform = CATransform3DMakeRotation(CGFloat(self.shape.rotation) * .pi / 180, 0, 0, 1)
         CATransaction.commit()
     }
 }
