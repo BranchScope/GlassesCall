@@ -1,48 +1,47 @@
 import SwiftUI
 
-/// The log in plain words, with a button to save it or send it on.
+/// The log in plain words, with a button to save it or send it on. In a call, the live numbers are on a second page.
 struct LogView: View {
+    private enum Page {
+        case log
+        case diagnostics
+    }
+
+    var session: CallSession?
+
     @Environment(\.dismiss) private var dismiss
 
+    @State private var page = Page.log
     @State private var entries: [CallLog.Entry] = []
     @State private var showsEverything = false
     @State private var hasCopied = false
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    ShareLink(item: CallLog.shared.file) {
-                        Label("Save or send the log", systemImage: "square.and.arrow.up")
-                    }
-                    Button {
-                        UIPasteboard.general.string = CallLog.shared.text
-                        self.hasCopied = true
-                    } label: {
-                        Label(self.hasCopied ? "Copied" : "Copy everything", systemImage: self.hasCopied ? "checkmark" : "doc.on.doc")
-                    }
-                    if !CallLog.shared.earlierFiles.isEmpty {
-                        NavigationLink {
-                            EarlierLogsView()
-                        } label: {
-                            Label("Earlier logs", systemImage: "clock.arrow.circlepath")
-                        }
-                    }
-                    Toggle("Show technical lines", isOn: self.$showsEverything)
-                } footer: {
-                    Text("The log has no names, messages or keys. The saved file always has the technical lines. You also find it in the Files app under On My iPhone > Glasses Call > Logs.")
-                }
-                Section("Newest first") {
-                    ForEach(self.entries) { entry in
-                        LogRow(entry: entry)
-                    }
+            Group {
+                if let session = self.session, self.page == .diagnostics {
+                    DiagnosticsView(session: session)
+                } else {
+                    self.log
                 }
             }
             .navigationTitle("Log")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                Button("Done") {
-                    self.dismiss()
+                if self.session != nil {
+                    ToolbarItem(placement: .principal) {
+                        Picker("Page", selection: self.$page) {
+                            Text("Log").tag(Page.log)
+                            Text("Diagnostics").tag(Page.diagnostics)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 220)
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        self.dismiss()
+                    }
                 }
             }
         }
@@ -53,6 +52,37 @@ struct LogView: View {
                     self.entries = entries
                 }
                 try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private var log: some View {
+        List {
+            Section {
+                ShareLink(item: CallLog.shared.file) {
+                    Label("Save or send the log", systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    UIPasteboard.general.string = CallLog.shared.text
+                    self.hasCopied = true
+                } label: {
+                    Label(self.hasCopied ? "Copied" : "Copy everything", systemImage: self.hasCopied ? "checkmark" : "doc.on.doc")
+                }
+                if !CallLog.shared.earlierFiles.isEmpty {
+                    NavigationLink {
+                        EarlierLogsView()
+                    } label: {
+                        Label("Earlier logs", systemImage: "clock.arrow.circlepath")
+                    }
+                }
+                Toggle("Show technical lines", isOn: self.$showsEverything)
+            } footer: {
+                Text("The log has no names, messages or keys. The saved file always has the technical lines. You also find it in the Files app under On My iPhone > Glasses Call > Logs.")
+            }
+            Section("Newest first") {
+                ForEach(self.entries) { entry in
+                    LogRow(entry: entry)
+                }
             }
         }
     }

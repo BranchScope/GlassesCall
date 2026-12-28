@@ -37,10 +37,22 @@ struct Participant: Identifiable, Equatable {
     let id: Int64
     let isMe: Bool
     let isMuted: Bool
+    /// Only we do not hear them.
+    let isMutedForMe: Bool
     let canUnmuteSelf: Bool
-    let isSpeaking: Bool
+    /// What we may do. For everyone only if we manage the call.
+    let canBeMutedForEveryone: Bool
+    let canBeUnmutedForEveryone: Bool
+    let canBeMutedForMe: Bool
+    let canBeUnmutedForMe: Bool
+    /// In percent, from 0 to 200.
+    let volume: Int
+    /// Telegram puts whoever has the greatest first.
+    let order: String
     /// The number under which Telegram expects this person's sound.
     let audioSource: Int
+    /// The number of the sound that comes with a shared screen, or 0.
+    let screenAudioSource: Int
     let camera: RemoteVideo?
     let screen: RemoteVideo?
     /// Telegram reports people who leave as participants without a place in the list.
@@ -54,6 +66,9 @@ struct CallState: Equatable {
     let isBroadcast: Bool
     let canEnableVideo: Bool
     let allParticipantsLoaded: Bool
+    let participantCount: Int
+    /// Then muting someone and changing their volume counts for everyone.
+    let canBeManaged: Bool
 }
 
 struct TelegramError: LocalizedError {
@@ -434,15 +449,39 @@ final class TelegramService {
         _ = try? await self.request { try await $0.loadGroupCallParticipants(groupCallId: groupCallId, limit: 100) }
     }
 
+    /// Telegram hands them out in pages. They arrive as updates.
+    func loadAllParticipants(_ groupCallId: Int) async {
+        for _ in 0 ..< 50 where !Task.isCancelled {
+            guard
+                let state = try? await self.callState(groupCallId), !state.allParticipantsLoaded,
+                (try? await self.request({ try await $0.loadGroupCallParticipants(groupCallId: groupCallId, limit: 100) })) != nil
+            else {
+                return
+            }
+        }
+    }
+
     func setVideoEnabled(_ groupCallId: Int, _ isEnabled: Bool) async throws {
         try await self.request { try await $0.toggleGroupCallIsMyVideoEnabled(groupCallId: groupCallId, isMyVideoEnabled: isEnabled) }
     }
 
     func setMuted(_ groupCallId: Int, participantId: Int64, _ isMuted: Bool) async throws {
-        let sender: MessageSender = participantId > 0
+        let sender = Self.sender(participantId)
+        try await self.request { try await $0.toggleGroupCallParticipantIsMuted(groupCallId: groupCallId, isMuted: isMuted, participantId: sender) }
+    }
+
+    /// In percent. Telegram remembers it, also for the next call.
+    func setVolume(_ groupCallId: Int, participantId: Int64, _ volume: Int) async throws {
+        let sender = Self.sender(participantId)
+        // Telegram counts in hundredths of a percent and has no 0.
+        let level = min(max(volume * 100, 1), 20_000)
+        try await self.request { try await $0.setGroupCallParticipantVolumeLevel(groupCallId: groupCallId, participantId: sender, volumeLevel: level) }
+    }
+
+    private static func sender(_ participantId: Int64) -> MessageSender {
+        return participantId > 0
             ? .messageSenderUser(MessageSenderUser(userId: participantId))
             : .messageSenderChat(MessageSenderChat(chatId: participantId))
-        try await self.request { try await $0.toggleGroupCallParticipantIsMuted(groupCallId: groupCallId, isMuted: isMuted, participantId: sender) }
     }
 
     // MARK: - Helpers
@@ -481,7 +520,9 @@ final class TelegramService {
             needsRejoin: call.needRejoin,
             isBroadcast: call.isRtmpStream,
             canEnableVideo: call.canEnableVideo,
-            allParticipantsLoaded: call.loadedAllParticipants
+            allParticipantsLoaded: call.loadedAllParticipants,
+            participantCount: call.participantCount,
+            canBeManaged: call.canBeManaged
         )
     }
 
@@ -497,9 +538,16 @@ final class TelegramService {
             id: id,
             isMe: value.isCurrentUser,
             isMuted: value.isMutedForAllUsers || value.isMutedForCurrentUser,
+            isMutedForMe: value.isMutedForCurrentUser,
             canUnmuteSelf: value.canUnmuteSelf,
-            isSpeaking: value.isSpeaking,
+            canBeMutedForEveryone: value.canBeMutedForAllUsers,
+            canBeUnmutedForEveryone: value.canBeUnmutedForAllUsers,
+            canBeMutedForMe: value.canBeMutedForCurrentUser,
+            canBeUnmutedForMe: value.canBeUnmutedForCurrentUser,
+            volume: Int((Double(value.volumeLevel) / 100).rounded()),
+            order: value.order,
             audioSource: value.audioSourceId,
+            screenAudioSource: value.screenSharingAudioSourceId,
             camera: Self.video(value.videoInfo),
             screen: Self.video(value.screenSharingVideoInfo),
             hasLeft: value.order.isEmpty

@@ -1,29 +1,19 @@
 import SwiftUI
 
-/// Follows the sound step by step, from the microphone to Telegram, so that a screenshot shows where it gets lost.
+/// Live numbers, next to the log. Follows the sound step by step, from the microphone to Telegram, so that a screenshot
+/// shows where it gets lost.
 struct DiagnosticsView: View {
     let session: CallSession
 
-    @Environment(\.dismiss) private var dismiss
-
     var body: some View {
-        NavigationStack {
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
-                List {
-                    ForEach(self.blocks) { block in
-                        Section(block.title) {
-                            ForEach(block.rows) { row in
-                                LabeledContent(row.id, value: row.value)
-                            }
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            List {
+                ForEach(self.blocks) { block in
+                    Section(block.title) {
+                        ForEach(block.rows) { row in
+                            LabeledContent(row.id, value: row.value)
                         }
                     }
-                }
-            }
-            .navigationTitle("Diagnostics")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                Button("Done") {
-                    self.dismiss()
                 }
             }
         }
@@ -77,6 +67,7 @@ struct DiagnosticsView: View {
             ]),
             Block(title: "Video from the glasses", rows: [
                 Row("Asked for", "\(self.session.glasses.size.width) x \(self.session.glasses.size.height) at \(self.session.glasses.size.rate)"),
+                Row("Battery", self.session.glasses.battery.map { "\($0.level) %\($0.isCharging ? ", charging" : "")" } ?? "unknown"),
                 Row("Size", video.size),
                 Row("Pictures a second", String(format: "%.1f", video.arrived)),
                 Row("Longest pause", "\(video.longestGap) ms"),

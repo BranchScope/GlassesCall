@@ -44,6 +44,13 @@ final class CallSession: Identifiable {
     private(set) var isCameraOn = false
     private(set) var participants: [Int64: Participant] = [:]
     private(set) var names: [Int64: String] = [:]
+    /// Who is to be heard right now.
+    private(set) var speakers: Set<Int64> = []
+    /// How many people Telegram counts. It does not list everyone in a large call.
+    private(set) var participantCount = 0
+    private(set) var hasEveryParticipant = false
+    /// Muting someone and changing their volume counts for everyone.
+    private(set) var canManage = false
     private(set) var pictures: [RemotePicture] = []
     var problem: String?
 
@@ -202,6 +209,7 @@ final class CallSession: Identifiable {
             guard state.isActive else {
                 throw CallError(errorDescription: "This video chat is over.")
             }
+            self.follow(state)
             guard !state.isBroadcast else {
                 throw CallError(errorDescription: "This is a live stream. Only its host can send video.")
             }
@@ -488,6 +496,74 @@ final class CallSession: Identifiable {
         }
     }
 
+    // MARK: - The others
+
+    /// Those Telegram puts first are first, but nobody comes before us.
+    var sortedParticipants: [Participant] {
+        return self.participants.values.sorted { lhs, rhs in
+            if lhs.isMe != rhs.isMe {
+                return lhs.isMe
+            }
+            return lhs.order == rhs.order ? lhs.id < rhs.id : lhs.order > rhs.order
+        }
+    }
+
+    func loadAllParticipants() async {
+        await self.telegram.loadAllParticipants(self.call.groupCallId)
+    }
+
+    /// Only here and only for now, while someone moves the slider.
+    func preview(volume: Int, of participant: Participant) {
+        self.setLocalVolume(participant.isMutedForMe ? 0 : volume, of: participant)
+    }
+
+    func setVolume(_ volume: Int, of participant: Participant) async {
+        do {
+            try await self.telegram.setVolume(self.call.groupCallId, participantId: participant.id, volume)
+        } catch {
+            self.setLocalVolume(participant.isMutedForMe ? 0 : participant.volume, of: participant)
+            self.problem = "The volume could not be changed: \(error.localizedDescription)"
+        }
+    }
+
+    /// For everyone if we manage the call, otherwise for us.
+    func setMuted(_ isMuted: Bool, _ participant: Participant) async {
+        do {
+            try await self.telegram.setMuted(self.call.groupCallId, participantId: participant.id, isMuted)
+        } catch {
+            self.problem = "That did not work: \(error.localizedDescription)"
+        }
+    }
+
+    /// Telegram only remembers the volume and leaves it to the app to act on it.
+    private func setLocalVolume(_ volume: Int, of participant: Participant) {
+        for source in [participant.audioSource, participant.screenAudioSource] where source != 0 {
+            // Telegram counts these with a sign, ntgcalls without.
+            self.engine.setVolume(Float(volume) / 100, source: UInt32(truncatingIfNeeded: source))
+        }
+    }
+
+    /// Runs while the call is on the screen. Telegram does not say who is speaking; it has to be heard.
+    func watchSpeakers() async {
+        while !Task.isCancelled, !self.hasEnded {
+            let sources = Set(self.engine.speakingSources.map(\.uint32Value))
+            var speakers: Set<Int64> = []
+            for participant in self.participants.values {
+                if participant.isMe {
+                    if !self.isMuted, self.audioStatus.level > 0.05 {
+                        speakers.insert(participant.id)
+                    }
+                } else if sources.contains(UInt32(truncatingIfNeeded: participant.audioSource)) {
+                    speakers.insert(participant.id)
+                }
+            }
+            if self.speakers != speakers {
+                self.speakers = speakers
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
     // MARK: - News from the call
 
     private func handle(_ state: NTGConnectionState) {
@@ -511,7 +587,20 @@ final class CallSession: Identifiable {
         }
     }
 
+    private func follow(_ state: CallState) {
+        if self.participantCount != state.participantCount {
+            self.participantCount = state.participantCount
+        }
+        if self.hasEveryParticipant != state.allParticipantsLoaded {
+            self.hasEveryParticipant = state.allParticipantsLoaded
+        }
+        if self.canManage != state.canBeManaged {
+            self.canManage = state.canBeManaged
+        }
+    }
+
     private func handle(_ state: CallState) {
+        self.follow(state)
         if !state.isActive {
             Task {
                 await self.end("The video chat is over.")
@@ -550,6 +639,9 @@ final class CallSession: Identifiable {
         let previous = self.participants[participant.id]
         if participant.hasLeft {
             self.participants[participant.id] = nil
+            if let previous, !previous.isMe {
+                self.setLocalVolume(100, of: previous)
+            }
             self.removePictures([previous?.camera, previous?.screen].compactMap { $0?.endpoint })
             return
         }
@@ -560,6 +652,7 @@ final class CallSession: Identifiable {
         if participant.isMe {
             self.follow(participant, previous: previous)
         } else {
+            self.setLocalVolume(participant.isMutedForMe ? 0 : participant.volume, of: participant)
             self.removePictures([previous?.camera, previous?.screen].compactMap { $0?.endpoint }.filter {
                 $0 != participant.camera?.endpoint && $0 != participant.screen?.endpoint
             })

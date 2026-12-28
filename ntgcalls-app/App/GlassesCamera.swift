@@ -71,6 +71,15 @@ final class GlassesCamera {
 
     private(set) var state: State = .off
 
+    struct Battery: Equatable {
+        /// In percent.
+        let level: Int
+        let isCharging: Bool
+    }
+
+    /// nil while the glasses are out of reach or do not say.
+    private(set) var battery: Battery?
+
     /// Called on any thread.
     /// The second value is when the glasses took the picture, in seconds of their own clock.
     @ObservationIgnored var frameHandler: (@Sendable (CVPixelBuffer, Double) -> Void)?
@@ -120,6 +129,37 @@ final class GlassesCamera {
         Task {
             _ = try? await Wearables.shared.handleUrl(url)
         }
+    }
+
+    /// Runs while a call is on the screen. Also works before the camera is on, once the glasses have been linked.
+    func watchBattery() async {
+        var loggedLevel: Int?
+        while !Task.isCancelled {
+            let battery = self.readBattery()
+            if self.battery != battery {
+                self.battery = battery
+            }
+            if let battery, loggedLevel.map({ abs($0 - battery.level) >= 10 }) ?? true {
+                loggedLevel = battery.level
+                CallLog.shared.write(.glasses, "The glasses' battery is at \(battery.level) %\(battery.isCharging ? ", charging" : "").")
+            }
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
+    private func readBattery() -> Battery? {
+        guard self.isConfigured else {
+            return nil
+        }
+        let wearables = Wearables.shared
+        // The glasses in use come first, in case there are several.
+        let identifiers = [self.session?.deviceId].compactMap { $0 } + wearables.devices
+        for identifier in identifiers {
+            if let device = wearables.deviceForIdentifier(identifier), device.linkState == .connected, let level = device.batteryLevel {
+                return Battery(level: level, isCharging: device.chargingState == .charging)
+            }
+        }
+        return nil
     }
 
     // MARK: - Start and stop

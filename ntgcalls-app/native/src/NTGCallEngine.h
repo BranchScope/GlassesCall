@@ -64,6 +64,12 @@ __attribute__((visibility("default")))
 /// Takes 420v, 420f and BGRA.
 - (void)sendVideo:(CVPixelBufferRef)pixelBuffer;
 
+/// How loud someone is to be heard: 0 is silent, 1 as it comes, 2 twice as loud. `source` is the number of their sound.
+/// Can be called on any thread.
+- (void)setVolume:(float)volume source:(uint32_t)source NS_SWIFT_NAME(setVolume(_:source:));
+/// The numbers of those who are speaking now. Can be asked for on any thread.
+@property (nonatomic, readonly) NSArray<NSNumber *> *speakingSources;
+
 /// Returns 0 when it did not work.
 - (uint32_t)addIncomingVideoFromUser:(int64_t)userId
                             endpoint:(NSString *)endpoint

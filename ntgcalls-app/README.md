@@ -27,6 +27,12 @@ The others see your video once the picture from the glasses arrives.
 
 You join muted, with the iPhone's sound. Turning on the glasses switches the sound and the microphone to them and turns the microphone on; turning them off goes back to the iPhone, muted.
 
+In the call:
+
+- **People:** tap the row of names to see everyone in a list. Tap someone there to change their volume, from 0 to 200 %, or to mute them. Telegram remembers the volume. If you manage the call, both count for everyone; otherwise only for you. Whoever is speaking turns green.
+- **Videos:** all of them fit on the screen. Tap one, or its pin, to make it large; the others move into a strip below it.
+- **Battery:** the glasses button shows the charge of the glasses at its bottom right, once they are connected.
+
 The gear opens the settings, on the list of video chats and in a call. If you change the video or the microphone in a call, the video starts again, which takes a few seconds.
 
 | Setting | Choice | What it does |
@@ -43,10 +49,10 @@ The gear opens the settings, on the list of video chats and in a call. If you ch
 
 ## When something does not work
 
-In a call, there are two more buttons next to the gear at the top right:
+The button with the list, at the top, has two pages in a call:
 
 - **Log** says in plain words what happened, newest first, and saves or sends it as a text file. It is also on the list of video chats. When the app got stuck and you had to close it, look under **Earlier logs**.
-- The **stethoscope** shows live numbers: the sound from the microphone through ntgcalls to Telegram, and how many pictures a second come from the glasses. The log has the same every 10 seconds, with the bitrate of the picture and of the sound.
+- **Diagnostics** shows live numbers: the sound from the microphone through ntgcalls to Telegram, and how many pictures a second come from the glasses. The log has the same every 10 seconds, with the bitrate of the picture and of the sound.
 
 The logs are also in the Files app under **On My iPhone > Glasses Call > Logs**. They have no names, messages or keys.
 

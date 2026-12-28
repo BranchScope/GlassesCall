@@ -5,6 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <libyuv.h>
@@ -129,22 +130,69 @@ namespace {
         return pixel_buffer;
     }
 
-    NSData* mix(const std::vector<wrtc::models::Frame>& frames) {
-        std::vector<int32_t> sum(kSamplesPerPiece, 0);
-        for (const auto& frame : frames) {
-            const auto* samples = reinterpret_cast<const int16_t*>(frame.data.data());
-            const size_t count = std::min(frame.data.size() / sizeof(int16_t), kSamplesPerPiece);
-            for (size_t i = 0; i < count; i++) {
-                sum[i] += samples[i];
+    // Everyone's sound arrives apart. Mixes it, each with a volume of its own, and notices who is speaking.
+    class Voices {
+        // Of a sample. Quieter is background noise.
+        static constexpr float kSpeech = 300;
+        static constexpr int64_t kSpeechHoldMs = 600;
+
+        std::mutex mutex_;
+        // Only those that are not 1.
+        std::unordered_map<uint32_t, float> volumes_;
+        std::unordered_map<uint32_t, int64_t> last_speech_;
+
+    public:
+        void set_volume(const uint32_t source, const float volume) {
+            const std::lock_guard lock(mutex_);
+            if (volume == 1) {
+                volumes_.erase(source);
+            } else {
+                volumes_[source] = volume;
             }
         }
-        NSMutableData* result = [NSMutableData dataWithLength:kSamplesPerPiece * sizeof(int16_t)];
-        auto* output = static_cast<int16_t*>(result.mutableBytes);
-        for (size_t i = 0; i < kSamplesPerPiece; i++) {
-            output[i] = static_cast<int16_t>(std::clamp<int32_t>(sum[i], INT16_MIN, INT16_MAX));
+
+        NSArray<NSNumber*>* speaking() {
+            const std::lock_guard lock(mutex_);
+            const int64_t now = webrtc::TimeMillis();
+            NSMutableArray<NSNumber*>* sources = [NSMutableArray array];
+            std::erase_if(last_speech_, [&](const auto& entry) {
+                return now - entry.second > kSpeechHoldMs;
+            });
+            for (const auto& [source, time] : last_speech_) {
+                [sources addObject:@(source)];
+            }
+            return sources;
         }
-        return result;
-    }
+
+        NSData* mix(const std::vector<wrtc::models::Frame>& frames) {
+            std::vector<float> sum(kSamplesPerPiece, 0);
+            {
+                const std::lock_guard lock(mutex_);
+                for (const auto& frame : frames) {
+                    const auto source = static_cast<uint32_t>(frame.ssrc);
+                    const auto volume = volumes_.find(source);
+                    const float factor = volume == volumes_.end() ? 1 : volume->second;
+                    const auto* samples = reinterpret_cast<const int16_t*>(frame.data.data());
+                    const size_t count = std::min(frame.data.size() / sizeof(int16_t), kSamplesPerPiece);
+                    float energy = 0;
+                    for (size_t i = 0; i < count; i++) {
+                        const auto sample = static_cast<float>(samples[i]);
+                        energy += sample * sample;
+                        sum[i] += sample * factor;
+                    }
+                    if (energy > kSpeech * kSpeech * static_cast<float>(count)) {
+                        last_speech_[source] = webrtc::TimeMillis();
+                    }
+                }
+            }
+            NSMutableData* result = [NSMutableData dataWithLength:kSamplesPerPiece * sizeof(int16_t)];
+            auto* output = static_cast<int16_t*>(result.mutableBytes);
+            for (size_t i = 0; i < kSamplesPerPiece; i++) {
+                output[i] = static_cast<int16_t>(std::clamp<float>(sum[i], INT16_MIN, INT16_MAX));
+            }
+            return result;
+        }
+    };
 
     NTGConnectionState connection_state(const ConnectionInfo::State state) {
         switch (state) {
@@ -177,6 +225,7 @@ namespace {
 @end
 
 @implementation NTGCallEngine {
+    std::shared_ptr<Voices> _voices;
     std::unique_ptr<NTgCalls> _calls;
     BOOL _hasCall;
     BOOL _isMuted;
@@ -195,6 +244,7 @@ namespace {
 - (instancetype)init {
     self = [super init];
     if (self) {
+        _voices = std::make_shared<Voices>();
         _calls = std::make_unique<NTgCalls>();
         __weak NTGCallEngine *weakSelf = self;
 
@@ -205,14 +255,14 @@ namespace {
                 }
             }
         });
-        _calls->on_frames([weakSelf](int64_t, const StreamManager::Mode mode, const StreamManager::Device device, const std::vector<wrtc::models::Frame>& frames) {
+        _calls->on_frames([weakSelf, voices = _voices](int64_t, const StreamManager::Mode mode, const StreamManager::Device device, const std::vector<wrtc::models::Frame>& frames) {
             if (mode != StreamManager::Mode::Playback || frames.empty()) {
                 return;
             }
             @autoreleasepool {
                 if (device == StreamManager::Device::Microphone) {
                     if (const auto handler = weakSelf.audioHandler) {
-                        handler(mix(frames));
+                        handler(voices->mix(frames));
                     }
                 } else if (const auto handler = weakSelf.videoHandler) {
                     for (const auto& frame : frames) {
@@ -348,6 +398,14 @@ namespace {
             _calls->send_external_frame(kCallId, StreamManager::Device::Camera, *data, frame_data(static_cast<uint16_t>(width), static_cast<uint16_t>(height), wrtc::models::Codec::I420));
         });
     }
+}
+
+- (void)setVolume:(float)volume source:(uint32_t)source {
+    _voices->set_volume(source, volume);
+}
+
+- (NSArray<NSNumber *> *)speakingSources {
+    return _voices->speaking();
 }
 
 - (uint32_t)addIncomingVideoFromUser:(int64_t)userId endpoint:(NSString *)endpoint groups:(NSArray<NTGSourceGroup *> *)groups {
