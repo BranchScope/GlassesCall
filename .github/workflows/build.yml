@@ -2,116 +2,103 @@ name: Build app
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'App/**'
+      - 'native/**'
+      - 'scripts/**'
+      - 'project.yml'
+      - '.github/workflows/build.yml'
 
 permissions:
   contents: read
 
 concurrency:
   group: build
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
-  build:
+  app:
     runs-on: xcode-27
-    timeout-minutes: 355
+    timeout-minutes: 90
     env:
-      SOURCE_DIR: /Users/Shared/telegram-ios
-      DISK_CACHE: /Users/Shared/bazel-disk-cache
+      PACKAGES_DIR: /Users/Shared/swift-packages
+      BUILD_DIR: /Users/Shared/app-build
+      NATIVE_DIR: /Users/Shared/ntgcalls-work
+      TOOLS_DIR: /Users/Shared/tools
     steps:
-      - name: Check the Telegram secrets
-        env:
-          API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
-        run: |
-          if ! [[ "$API_ID" =~ ^[0-9]+$ && "$API_HASH" =~ ^[0-9a-f]{32}$ ]]; then
-            echo "::error::Set the secrets TELEGRAM_API_ID (a number) and TELEGRAM_API_HASH (32 characters), both from https://my.telegram.org/apps"
-            exit 1
-          fi
-
       - uses: actions/checkout@v7
 
-      - name: Get the source and apply the patches
-        run: bash scripts/prepare-source.sh "$SOURCE_DIR"
+      - name: Look for a finished build of ntgcalls
+        id: finished
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/native-output
+          key: ntgcalls-ios-${{ hashFiles('native/**') }}
 
-      - name: Select Xcode
+      - name: Keep the tools for next time
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TOOLS_DIR }}
+          key: tools-1
+
+      - name: Tools
         run: |
-          XCODE_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["xcode"])' "$SOURCE_DIR/versions.json")"
-          sudo xcode-select -s "/Applications/Xcode_$XCODE_VERSION.app/Contents/Developer"
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
           xcodebuild -version
-
-      - name: Quick check
-        run: bash scripts/quick-check.sh "$SOURCE_DIR"
-
-      - name: Free disk space
-        run: |
-          SELECTED="$(cd "$(xcode-select -p)/../.." && pwd -P)"
-          for xcode in /Applications/Xcode*.app; do
-            if [ ! -L "$xcode" ] && [ "$(cd "$xcode" && pwd -P)" != "$SELECTED" ]; then
-              sudo rm -rf "$xcode"
+          for tool in xcodegen ninja; do
+            if [ ! -d "$TOOLS_DIR/$tool" ]; then
+              brew install "$tool"
+              mkdir -p "$TOOLS_DIR"
+              cp -RL "$(brew --prefix "$tool")" "$TOOLS_DIR/$tool"
             fi
+            echo "$TOOLS_DIR/$tool/bin" >> "$GITHUB_PATH"
           done
-          rm -rf "$HOME/Library/Android"
-          df -h /
 
-      - name: Restore the build cache
-        uses: actions/cache/restore@v6
+      # WebRTC, the compiler, FFmpeg and what has been compiled of ntgcalls. A change in native/src only needs no new one:
+      # those few files are compiled each time.
+      - name: Keep the parts of ntgcalls for next time
+        if: steps.finished.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
         with:
-          path: ${{ env.DISK_CACHE }}
-          key: bazel-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: bazel-
+          path: ${{ env.NATIVE_DIR }}
+          key: ntgcalls-work-${{ hashFiles('native/build.sh', 'native/CMakeLists.txt', 'native/get-clang.cmake', 'native/patches/*.edits') }}
+          restore-keys: ntgcalls-work-
 
-      # Stops in time for the next step to save what has been built, so that another run can go on from there.
-      - name: Build
-        timeout-minutes: 320
-        env:
-          API_ID: ${{ secrets.TELEGRAM_API_ID }}
-          API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+      - name: Build ntgcalls for iPhone
+        if: steps.finished.outputs.cache-hit != 'true'
+        run: >
+          bash scripts/report.sh "ntgcalls"
+          bash native/build.sh "$NATIVE_DIR" "$RUNNER_TEMP/native-output"
+
+      - name: Put ntgcalls into the app
         run: |
-          mkdir -p "$DISK_CACHE"
-          cd "$SOURCE_DIR"
+          mkdir -p Frameworks
+          cp -R "$RUNNER_TEMP/native-output/" Frameworks/
+          ls Frameworks/NTGCalls.xcframework
 
-          # The bundle ID and team belong to the placeholder profiles in Telegram's repository, which is the only thing
-          # they are used for. scripts/package.sh takes both out again.
-          python3 - > "$RUNNER_TEMP/configuration.json" <<'PYTHON'
-          import json
-          import os
-          print(json.dumps({
-              'bundle_id': 'ph.telegra.Telegraph',
-              'api_id': os.environ['API_ID'],
-              'api_hash': os.environ['API_HASH'],
-              'team_id': 'C67CF9S4VU',
-              'is_internal_build': 'false',
-              'is_appstore_build': 'false',
-              'appstore_id': '0',
-              'app_specific_url_scheme': 'tg',
-              'premium_iap_product_id': '',
-              'enable_siri': False,
-              'enable_icloud': False,
-          }))
-          PYTHON
-
-          bash "$GITHUB_WORKSPACE/scripts/renew-placeholder-profiles.sh" "$SOURCE_DIR"
-          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
-          python3 -u build-system/Make/Make.py \
-            --bazelUserRoot=/private/var/tmp/_bazel_containerhost \
-            --cacheDir="$DISK_CACHE" \
-            build \
-            --configurationPath="$RUNNER_TEMP/configuration.json" \
-            --codesigningInformationPath=build-system/fake-codesigning \
-            --configuration=release_arm64 \
-            --continueOnError \
-            --buildNumber="$((100000 + GITHUB_RUN_NUMBER))"
-
-      # Also after a failure, so that the next attempt goes on from here.
-      - name: Save the build cache
-        if: always()
-        uses: actions/cache/save@v6
+      # The two keys name the versions in project.yml. Its other lines do not matter here.
+      - name: Keep the downloaded packages for next time
+        uses: actions/cache@v6
         with:
-          path: ${{ env.DISK_CACHE }}
-          key: bazel-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.PACKAGES_DIR }}
+          key: packages-tdlib-1.8.71-dat-1.2.0
+          restore-keys: packages-
 
-      - name: Package
-        run: bash scripts/package.sh "$SOURCE_DIR/bazel-bin/Telegram/Telegram.ipa" "$RUNNER_TEMP/GlassesCall.ipa"
+      # Most of the time goes into TDLib's Swift wrapper, which never changes. Contains no secrets: build-app.sh adds the
+      # Telegram keys to the finished app only.
+      - name: Keep what has been compiled for next time
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.BUILD_DIR }}
+          key: compiled-tdlib-1.8.71-dat-1.2.0
+          restore-keys: compiled-
+
+      - name: Build the app
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: bash scripts/report.sh "The app" bash scripts/build-app.sh "$RUNNER_TEMP/GlassesCall.ipa"
 
       - uses: actions/upload-artifact@v7
         with:

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs a command, and when it fails puts the errors on the run's summary page, so nobody has to search the whole log.
 #
-#   ci/report.sh "Title" command...
+#   scripts/report.sh "Title" command...
 set -uo pipefail
 
 TITLE="$1"

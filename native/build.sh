@@ -53,7 +53,7 @@ if ! diff -r "$ROOT/patches" "$WORK/patches" > /dev/null 2>&1; then
         done
         rm -rf "$WORK/patches"
     fi
-    pwsh -NoProfile -File "$ROOT/../../scripts/apply.ps1" -Source "$NTGCALLS" -Patches "$ROOT/patches"
+    pwsh -NoProfile -File "$ROOT/apply-patches.ps1" -Source "$NTGCALLS" -Patches "$ROOT/patches"
     cp -R "$ROOT/patches" "$WORK/patches"
 fi
 copy_if_changed "$ROOT/CMakeLists.txt" "$NTGCALLS/CMakeLists.txt"

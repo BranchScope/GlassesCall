@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds the app and packs it for Sideloadly, which signs it with any Apple account.
 #
-#   ci/build-app.sh GlassesCall.ipa
+#   scripts/build-app.sh GlassesCall.ipa
 #
 # Needs Frameworks/NTGCalls.xcframework, and TELEGRAM_API_ID and TELEGRAM_API_HASH in the environment.
 set -euo pipefail

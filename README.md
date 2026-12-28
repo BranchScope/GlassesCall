@@ -1,23 +1,23 @@
 # Glasses Call
 
-An unofficial build of Telegram for iPhone in which Ray-Ban Meta glasses are a camera you can pick for video calls, next to the front and back cameras. It works in one-to-one calls and in group video chats, and a free Apple account is enough to install it.
+A small iPhone app that joins Telegram group video chats with your Ray-Ban Meta glasses as the camera. You log in with your own account, pick a video chat and join it as yourself. The Telegram app is not changed and not needed. A free Apple account is enough, and you do not need a Mac.
 
-iOS does not let one app add a camera to another, so this cannot be a companion to the Telegram app from the App Store. It is Telegram's own open-source app with the glasses added. You install it next to the normal one and log in to the same account.
-
-> **Status:** nobody has compiled this or run it with glasses yet. The patches have been checked against Telegram's source, not against a phone. The first build on GitHub is the first real test, so expect to fix something.
+> **Status:** tried on an iPhone. The video from the glasses and the sound through them work, also with the app in the background.
 
 ## What you need
 
-- An iPhone with iOS 17.2 or later, and a Windows PC or Mac with a cable
+- An iPhone with iOS 17.2 or later, and a Windows PC or Mac
 - Ray-Ban Meta glasses on software V130 or later, and the Meta AI app V302 or later
-- An Apple account. The free kind works, but the app has to be installed again every 7 days
-- A GitHub account. GitHub's Macs build the app, so you do not need a Mac
+- An Apple account. With the free kind the app has to be installed again every 7 days
+- A GitHub account, whose Macs build the app
 
-## 1. Telegram
+## Get the app
+
+### 1. Telegram
 
 Go to https://my.telegram.org/apps, create an app and keep the `api_id` and `api_hash`.
 
-## 2. Meta
+### 2. Meta
 
 Apps that Meta has not approved work only in Developer Mode, and Meta gives that only to verified developers.
 
@@ -26,16 +26,13 @@ Apps that Meta has not approved work only in Developer Mode, and Meta gives that
 3. In **Team > Members**, press **Connect** on your row and enter the Meta account you use in the Meta AI app.
 4. In Meta AI on the iPhone, open **Settings > App Info**, tap the version number five times and turn on **Developer Mode**.
 
-## 3. Build
+### 3. Build
 
-1. Put this folder into a new GitHub repository, including the hidden `.github` folder. GitHub Desktop is the easiest way.
-2. In **Settings > Secrets and variables > Actions**, add two secrets from step 1: `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`.
-3. Open **Actions > Build app > Run workflow**. Telegram is large, so this can take hours. If it fails partway, a new run continues from what was already built.
-4. Download **GlassesCall** from the finished run and unzip it to get `GlassesCall.ipa`.
+1. In your copy of this repository, open **Settings > Secrets and variables > Actions** and add two secrets from step 1: `TELEGRAM_API_ID` and `TELEGRAM_API_HASH`.
+2. Open **Actions > Build app > Run workflow**. Later, a push that changes the app starts a build by itself.
+3. Download **GlassesCall** at the bottom of the finished run and unzip it to get `GlassesCall.ipa`. Then delete it from GitHub: it contains your `api_id` and `api_hash`, and in a public repository others can download it.
 
-**Public or private repository?** In a public one the build is free, but anyone signed in to GitHub can download the app while it is there, and it contains your Telegram `api_id` and `api_hash`. Delete the download from the run once you have it. In a private one the build uses up your plan's minutes, and Mac minutes count several times over, so a free plan may not be enough.
-
-## 4. Install
+### 4. Install
 
 1. Install [Sideloadly](https://sideloadly.io) on the PC. On Windows it also needs iTunes and iCloud from Apple's website, not from the Microsoft Store.
 2. Connect the iPhone, drop `GlassesCall.ipa` into Sideloadly, enter your Apple account and start. Sideloadly signs the app with that account, so consider using a second one instead of your main one.
@@ -44,43 +41,72 @@ Apps that Meta has not approved work only in Developer Mode, and Meta gives that
 
 After 7 days the app stops opening. Install it again the same way, with the same Apple account and without deleting it first, and you stay logged in. Sideloadly can also do this by itself. A free account can have 3 such apps at a time.
 
-## 5. Use
+## Use it
 
-1. Log in to Telegram and start a call or join a video chat.
-2. Press the video button. In the preview, swipe or tap to **Ray-Ban Meta**.
-3. The first time, Meta AI opens twice: once to link the app, once to allow the camera. Come back to the call each time. Allow Bluetooth when iOS asks.
-4. When you see the picture, press the button to share it.
+1. Log in with your phone number. Telegram sends the code to your other Telegram app. The login stays on the phone; type it only into the app.
+2. Pick a video chat. The list shows the groups and channels where one is open. It follows the groups that had one before and your latest groups, 15 in all, closely; others can take longer to appear. Pull down to ask Telegram at once.
+3. Press the glasses button. The first time, Meta AI opens twice, once to link the app and once to allow the camera. Come back each time.
 
-During a call, the flip button goes front, back, glasses.
+The others see your video once the picture from the glasses arrives.
 
-For the sound, start with the phone or other earphones. You can pick the glasses in the call's audio menu, but sound and video then share one Bluetooth connection, which may lower the picture quality.
+You join muted, with the iPhone's sound. Turning on the glasses switches the sound and the microphone to them and turns the microphone on; turning them off goes back to the iPhone, muted.
+
+In the call:
+
+- **People:** tap the row of names to see everyone in a list. Tap someone there to change their volume, from 0 to 200 %, or to mute them. Telegram remembers the volume. If you manage the call, both count for everyone; otherwise only for you. Whoever is speaking turns green.
+- **Videos:** all of them fit on the screen. Tap one, or its pin, to give it the whole screen. Then you can also turn the iPhone sideways, if its rotation lock is off. A tap shows or hides the buttons and the other videos, a double tap switches between the whole picture and a full screen.
+- **Other apps:** their sound plays along with the call. If something like a phone call takes the sound away, the app gets it back by itself, at the latest when you open it again.
+- **Camera:** a tap on the camera button turns it on or off. Hold it, or tap the button on your own video, to choose the glasses, the iPhone's front or back camera, or the glasses together with one of them. iOS pauses the iPhone's camera while you are in another app; the glasses go on.
+- **Battery:** the camera button shows the charge of the glasses at its bottom right, once they are connected.
+
+The gear opens the settings, on the list of video chats and in a call. If you change the video or the microphone in a call, the video starts again, which takes a few seconds.
+
+| Setting | Choice | What it does |
+| --- | --- | --- |
+| Low power mode | On or off | Uses all the choices marked with a leaf: the glasses' video at 360 x 640 and 15 pictures a second, studio sound at 16 kHz, 32 kbps to Telegram. The others' videos arrive smaller, and the screen may switch itself off |
+| Camera | Glasses, front, back, or two | Two cameras become one video, with the second as a small picture in it |
+| Glasses' video | Smoother (default) | 360 x 640 at 30 pictures a second |
+| | Sharper | 504 x 896 at 15 |
+| | Low power | 360 x 640 at 15 |
+| Sound while the glasses film | Glasses, studio (default) | The glasses' microphone at up to 48 kHz inside the video, and full quality in your ears. Experimental at Meta. The others also hear what is around you. If it does not work, the app goes back to voice |
+| | Glasses, voice | One voice at 16 kHz in both directions, as in a phone call. Keeps the sounds around you out |
+| | iPhone, call in the glasses | 48 kHz from the iPhone, full quality in your ears. Turn the microphone on yourself |
+| | iPhone only | Nothing but the video goes over Bluetooth |
+| Studio sound | Quality | 48, 44.1 or 16 kHz |
+| | Remove echo | Takes the others' voices, which the glasses' microphone picks up from their loudspeakers, out of your sound with WebRTC's echo canceller |
+| Your sound to Telegram | High (default), medium or low | At most 192, 96 or 32 kbps. Uses the iPhone's internet connection, not Bluetooth |
+
+## When something does not work
+
+The button with the list, at the top, has two pages in a call:
+
+- **Log** says in plain words what happened, newest first, and saves or sends it as a text file. It is also on the list of video chats. When the app got stuck and you had to close it, look under **Earlier logs**.
+- **Diagnostics** shows live numbers: the sound from the microphone through ntgcalls to Telegram, and how many pictures a second come from the glasses. The log has the same every 10 seconds, with the bitrate of the picture and of the sound.
+
+The logs are also in the Files app under **On My iPhone > Glasses Call > Logs**. They have no names, messages or keys.
 
 ## Limits
 
-- **Picture quality:** video comes over Bluetooth, at up to 504 x 896 and 24 frames per second. Meta lowers it when the connection is slow. The sharper Wi-Fi mode needs a permission Apple gives only to paid developer accounts.
-- **Keep the app on screen.** Meta's SDK stops the uncompressed video used here when the app goes to the background.
-- **No notifications while it is closed.** Keep the normal Telegram app for incoming messages and calls.
-- **Left out:** the share sheet, widgets, Siri and in-chat purchases.
-- **For your own use.** Meta does not yet allow such apps in the App Store. If you give the app to others, Telegram's rules for forks apply: publish your code, and do not use Telegram's name or logo as your own.
-
-## When something fails
-
-| Where | What to do |
-| --- | --- |
-| Step *Get the source and apply the patches* | Telegram's code does not match the patches. This happens only if you change `TELEGRAM_COMMIT` |
-| Step *Quick check*, *Build* or *Package* | A mistake in this project's code. The log names the file and line |
-| "Meta AI did not confirm the link" | Developer Mode is off in Meta AI, or the account is not the one you connected in step 2 |
-| "No glasses found" | Open Meta AI and check that the glasses are connected there |
-| It connects, but no picture comes | Meta calls its Bluetooth video mode optional, and it is the least certain part here. One developer reports it working with Ray-Ban Meta, another that it blocked the connection with Oakley Meta HSTN |
+- Group video chats only. One-to-one calls and starting a video chat are not there yet.
+- You cannot be in the same video chat with the Telegram app at the same time with the same account.
+- Live streams, and chats so large that you may only listen, do not work.
+- Video from the glasses comes over Bluetooth, at up to 504 x 896 and 15 frames per second or 360 x 640 and 30. The glasses lower both by themselves when Bluetooth gets slow, but not below 15. Their 720 x 1280 needs Wi-Fi, which needs a permission that free Apple accounts cannot get.
 
 ## How it works
 
 | Path | What it is |
 | --- | --- |
-| `overlay/submodules/RayBanMetaCamera` | Talks to the glasses through Meta's SDK: linking, permission, session, stream, reconnecting |
-| `overlay/submodules/ExternalCameraInterface` | The protocol between that and Telegram. Keeps the SDK, which needs iOS 17.2, away from code built for iOS 15 |
-| `overlay/submodules/TelegramVoip` | The camera's state, shared by all calls |
-| `patches` | The changes to Telegram: feeding frames into a call, the camera sheet, the flip button, app settings, free signing |
-| `scripts` | Download, patch, check and package |
+| `App/Screens` | What you see: login, list of video chats, call, settings, log |
+| `App/Call` | One call: joining, sending, the sound |
+| `App/Camera` | The glasses, the iPhone's cameras, both in one picture, and showing videos |
+| `App/Telegram` | Login and signalling through TDLib |
+| `App/Log` | The log and the numbers in it |
+| `native` | ntgcalls for iPhone, which its authors do not offer. `build.sh` downloads ntgcalls, WebRTC and FFmpeg, applies `patches` and adds `src` |
+| `native/src/NTGCallEngine.mm` | The bridge between Swift and ntgcalls |
+| `native/src/NTGEchoRemover.mm` | WebRTC's echo canceller for the glasses' studio sound |
+| `scripts` | What GitHub runs to build and pack the app |
+| `project.yml` | The Xcode project, for XcodeGen |
 
-pytgcalls and ntgcalls are not used. They have no iOS version, and Telegram's app already contains the call engine they would replace.
+An earlier attempt patched the Telegram app itself. It is in the history, up to commit `6a679a8`.
+
+ntgcalls is by the [pytgcalls](https://github.com/pytgcalls/ntgcalls) project, under the LGPL 3.0. If you give the app to others, that license applies, and so do Telegram's rules for apps that use its API.

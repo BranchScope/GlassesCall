@@ -1,16 +1,14 @@
-# Adds the glasses camera to a Telegram-iOS checkout: copies overlay/ into it, then applies patches/*.edits.
+# Applies patches/*.edits to a checkout of ntgcalls.
 #
-#   pwsh scripts/apply.ps1 -Source /path/to/Telegram-iOS
+#   pwsh native/apply-patches.ps1 -Source /path/to/ntgcalls -Patches native/patches
 #
-# Every text to find must occur exactly once. If Telegram's code has changed, this stops before writing anything.
+# Every text to find must occur exactly once. If the code of ntgcalls has changed, this stops before writing anything.
 param(
     [Parameter(Mandatory = $true)] [string] $Source,
-    # Defaults to the patches for Telegram, together with the files in overlay/.
-    [string] $Patches
+    [Parameter(Mandatory = $true)] [string] $Patches
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -Parent $PSScriptRoot
 $sourceRoot = (Resolve-Path -LiteralPath $Source).Path
 
 function Get-Occurrences([string] $text, [string] $part) {
@@ -28,8 +26,7 @@ $results = [ordered]@{}
 $problems = New-Object System.Collections.Generic.List[string]
 $editCount = 0
 
-$patchFolder = if ($Patches) { $Patches } else { Join-Path $root 'patches' }
-foreach ($patch in Get-ChildItem -LiteralPath $patchFolder -Filter '*.edits' | Sort-Object Name) {
+foreach ($patch in Get-ChildItem -LiteralPath $Patches -Filter '*.edits' | Sort-Object Name) {
     $file = $null
     $mode = $null
     $find = New-Object System.Collections.Generic.List[string]
@@ -89,8 +86,3 @@ foreach ($file in $results.Keys) {
     [IO.File]::WriteAllText((Join-Path $sourceRoot $file), $results[$file], $encoding)
 }
 Write-Host "Applied $editCount edits to $($results.Count) files."
-
-if (-not $Patches) {
-    Copy-Item -Path (Join-Path (Join-Path $root 'overlay') '*') -Destination $sourceRoot -Recurse -Force
-    Write-Host 'Copied the glasses module.'
-}
