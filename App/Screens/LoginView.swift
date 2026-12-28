@@ -1,12 +1,22 @@
 import SwiftUI
 
 struct LoginView: View {
+    private enum Field {
+        case apiId
+        case apiHash
+        case phoneNumber
+        case code
+        case password
+    }
+
     let telegram: TelegramService
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
-    @FocusState private var isTyping: Bool
+    @FocusState private var focused: Field?
 
+    @State private var apiId = ""
+    @State private var apiHash = ""
     @State private var phoneNumber = ""
     @State private var code = ""
     @State private var password = ""
@@ -50,6 +60,8 @@ struct LoginView: View {
             self.problem = nil
             self.code = ""
             self.password = ""
+            self.apiId = ""
+            self.apiHash = ""
             self.isChangingNumber = false
         }
     }
@@ -77,7 +89,7 @@ struct LoginView: View {
                     .font(.callout.weight(.medium))
                     .foregroundStyle(Color.readableSignal)
             }
-            Label("Your login stays on this iPhone", systemImage: "lock.fill")
+            Label(self.telegram.loginStep == .keys ? "Your keys stay on this iPhone" : "Your login stays on this iPhone", systemImage: "lock.fill")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
@@ -100,8 +112,19 @@ struct LoginView: View {
                 .controlSize(.large)
                 .frame(maxWidth: .infinity, minHeight: 160)
                 .accessibilityLabel("Connecting to Telegram")
+        case .keys:
+            self.keysStep
         case .phoneNumber:
             self.phoneStep
+            self.smallButton("Change the Telegram keys") {
+                Task {
+                    do {
+                        try await self.telegram.changeKeys()
+                    } catch {
+                        self.problem = error.localizedDescription
+                    }
+                }
+            }
         case .code:
             if self.isChangingNumber {
                 self.phoneStep
@@ -110,7 +133,8 @@ struct LoginView: View {
                 self.field(
                     TextField("Code", text: self.$code, prompt: Text("Code"))
                         .keyboardType(.numberPad)
-                        .textContentType(.oneTimeCode)
+                        .textContentType(.oneTimeCode),
+                    .code
                 )
                 self.button("Log in", isEnabled: !self.code.isEmpty) {
                     try await self.telegram.send(code: self.code)
@@ -124,7 +148,8 @@ struct LoginView: View {
                 self.explanation("Enter your password", hint.isEmpty ? "The one you chose for two-step verification in Telegram." : "The one for two-step verification. Your hint: \(hint)")
                 self.field(
                     SecureField("Password", text: self.$password, prompt: Text("Password"))
-                        .textContentType(.password)
+                        .textContentType(.password),
+                    .password
                 )
                 self.button("Log in", isEnabled: !self.password.isEmpty) {
                     try await self.telegram.send(password: self.password)
@@ -136,13 +161,42 @@ struct LoginView: View {
         }
     }
 
+    /// Only once: they stay when the app is installed again over the old one.
+    @ViewBuilder
+    private var keysStep: some View {
+        self.explanation("Connect the app to Telegram", "Telegram gives everyone a pair of keys for their own app. Log in at my.telegram.org, open API development tools, and copy both here. You only do this once.")
+        Link(destination: URL(string: "https://my.telegram.org/apps")!) {
+            Label("Open my.telegram.org", systemImage: "safari")
+                .font(.body.weight(.semibold))
+                .frame(minHeight: 44)
+        }
+        self.field(
+            TextField("api_id", text: self.$apiId, prompt: Text(verbatim: "api_id"))
+                .keyboardType(.numberPad),
+            .apiId
+        )
+        self.field(
+            SecureField("api_hash", text: self.$apiHash, prompt: Text(verbatim: "api_hash"))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(),
+            .apiHash
+        )
+        self.button("Continue", isEnabled: !self.apiId.isEmpty && !self.apiHash.isEmpty) {
+            guard let keys = TelegramKeys(id: self.apiId, hash: self.apiHash) else {
+                throw TelegramError(errorDescription: "Check both keys: api_id is a number, and api_hash has 32 characters from 0 to 9 and a to f.")
+            }
+            try await self.telegram.use(keys)
+        }
+    }
+
     @ViewBuilder
     private var phoneStep: some View {
         self.explanation("Log in with Telegram", "Enter your phone number with the country code. Telegram sends you a code.")
         self.field(
             TextField("Phone number", text: self.$phoneNumber, prompt: Text("+39 345 678 9012"))
                 .keyboardType(.phonePad)
-                .textContentType(.telephoneNumber)
+                .textContentType(.telephoneNumber),
+            .phoneNumber
         )
         self.button("Continue", isEnabled: !self.phoneNumber.isEmpty) {
             try await self.telegram.send(phoneNumber: self.phoneNumber)
@@ -151,14 +205,18 @@ struct LoginView: View {
     }
 
     private var otherNumber: some View {
-        Button("Use another number") {
+        self.smallButton("Use another number") {
             self.problem = nil
             self.isChangingNumber = true
         }
-        .font(.body.weight(.medium))
-        .foregroundStyle(Color.primary)
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .disabled(self.isSending)
+    }
+
+    private func smallButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.body.weight(.medium))
+            .foregroundStyle(Color.primary)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .disabled(self.isSending)
     }
 
     private func explanation(_ title: String, _ text: String) -> some View {
@@ -173,16 +231,18 @@ struct LoginView: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func field(_ content: some View) -> some View {
-        content
+    private func field(_ content: some View, _ field: Field) -> some View {
+        let isTyping = self.focused == field
+
+        return content
             .font(.title2.weight(.medium))
-            .focused(self.$isTyping)
+            .focused(self.$focused, equals: field)
             .padding(.horizontal, 18)
             .frame(minHeight: 60)
             .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(self.isTyping ? 0.9 : 0.35), lineWidth: self.isTyping ? 2 : 1)
+                    .strokeBorder(Color.primary.opacity(isTyping ? 0.9 : 0.35), lineWidth: isTyping ? 2 : 1)
             }
     }
 
