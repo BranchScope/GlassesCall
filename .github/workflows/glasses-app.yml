@@ -59,7 +59,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ${{ env.NATIVE_DIR }}
-          key: ntgcalls-work-${{ hashFiles('ntgcalls-app/native/*', 'ntgcalls-app/native/patches/**') }}
+          key: ntgcalls-work-${{ hashFiles('ntgcalls-app/native/build.sh', 'ntgcalls-app/native/CMakeLists.txt', 'ntgcalls-app/native/get-clang.cmake', 'ntgcalls-app/native/patches/*.edits') }}
           restore-keys: ntgcalls-work-
 
       - name: Build ntgcalls for iPhone
