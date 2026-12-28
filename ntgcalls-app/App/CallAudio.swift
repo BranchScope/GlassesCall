@@ -306,6 +306,11 @@ final class CallAudio: @unchecked Sendable {
             }
         }
 
+        // Nothing is recorded here with the glasses' video, so a quiet microphone would not show that iOS has stopped us.
+        if self.microphone == .stream, !self.isInterrupted, !self.isWaitingForSound, !self.isResumePlanned, !self.engine.isRunning {
+            self.restart("iOS had stopped it")
+        }
+
         // The glasses' video brings its own sound, and GlassesCamera looks after it.
         if !self.isInterrupted, !self.isWaitingForSound, !self.isResumePlanned, self.microphone != .stream {
             if self.secondsWithoutSound >= 4 {
