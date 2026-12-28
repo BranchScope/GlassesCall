@@ -229,6 +229,9 @@ struct CameraMessage: View {
         if let message = self.session.cameraMessage {
             ZStack {
                 Color.black.opacity(0.75)
+                    .ignoresSafeArea()
+                    // A tap is for the video behind it.
+                    .allowsHitTesting(false)
                 VStack(spacing: 12) {
                     if self.isBusy {
                         ProgressView()
