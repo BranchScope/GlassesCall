@@ -53,7 +53,7 @@ final class CallSession: Identifiable {
     @ObservationIgnored private(set) var audioStatus = CallAudio.Status()
     @ObservationIgnored private(set) var audioSource = 0
 
-    @ObservationIgnored private let settings = CallSettings.saved
+    @ObservationIgnored private var settings = CallSettings.saved
     @ObservationIgnored private let telegram: TelegramService
     @ObservationIgnored private let engine = NTGCallEngine()
     /// ntgcalls waits for its own threads when something changes, sometimes for long. So it is never called from the main
@@ -139,7 +139,7 @@ final class CallSession: Identifiable {
             }
         }
 
-        audio.removesStreamEcho = self.settings.removesEcho
+        audio.setRemovesStreamEcho(self.settings.removesEcho)
         audio.microphoneHandler = { [weak self] microphone in
             Task { @MainActor [weak self] in
                 if let self, self.microphone != microphone {
@@ -387,6 +387,32 @@ final class CallSession: Identifiable {
     /// nil when the video comes without sound.
     private var glassesSoundRate: GlassesCamera.SoundRate? {
         return self.glassesSound == .stream ? self.settings.soundRate : nil
+    }
+
+    /// Takes over what was changed on the settings screen during the call. The glasses take a new size or sound only when
+    /// their video starts, so it starts again.
+    func applySettings() async {
+        let previous = self.settings
+        self.settings = CallSettings.saved
+        guard self.settings != previous, !self.hasEnded else {
+            return
+        }
+        CallLog.shared.write(.app, "Settings changed: \(self.settings.size.rawValue) video, \(self.settings.sound.rawValue) sound, \(self.settings.soundRate.rawValue) Hz, echo removal \(self.settings.removesEcho ? "on" : "off").")
+        self.hasStreamSoundFailed = false
+        self.glasses.size = self.settings.size
+        self.glasses.soundRate = self.glassesSoundRate
+        if self.settings.removesEcho != previous.removesEcho {
+            self.audio.setRemovesStreamEcho(self.settings.removesEcho)
+            if self.microphone == .stream, self.settings.sound == .stream {
+                self.microphone = await self.audio.use(.stream)
+            }
+        }
+        var previousWithNewEcho = previous
+        previousWithNewEcho.removesEcho = self.settings.removesEcho
+        if self.isCameraOn, self.settings != previousWithNewEcho {
+            // prepareGlassesSound changes the microphone before the glasses film again.
+            self.glasses.start()
+        }
     }
 
     func toggleCamera() async {

@@ -66,8 +66,6 @@ final class CallAudio: @unchecked Sendable {
     var statusHandler: ((Status) -> Void)?
     /// Called with the microphone that is really in use, on the queue above.
     var microphoneHandler: ((Microphone) -> Void)?
-    /// Whether to take the others' voices out of the microphone in the glasses' video. Set it before the start.
-    var removesStreamEcho = true
 
     private let playback = SampleQueue(capacity: Int(CallAudio.sampleRate) / 2)
     private let meter = SoundMeter()
@@ -87,6 +85,7 @@ final class CallAudio: @unchecked Sendable {
     private var streamRecorder: Recorder?
     private var echoRemover: EchoRemover?
     private var loggedEchoDelay = -1
+    private var removesStreamEcho = true
     private var hasLoggedDelivery = false
     private var lastRoute = ""
     private var secondsWithoutHeadset = 0
@@ -127,6 +126,13 @@ final class CallAudio: @unchecked Sendable {
 
     func play(_ samples: Data) {
         self.playback.write(samples)
+    }
+
+    /// Whether to take the others' voices out of the microphone in the glasses' video. Counts from the next start or `use`.
+    func setRemovesStreamEcho(_ removesEcho: Bool) {
+        Self.queue.async {
+            self.removesStreamEcho = removesEcho
+        }
     }
 
     /// Takes the sound that comes with the glasses' video. Can be called on any thread.

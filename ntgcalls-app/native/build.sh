@@ -2,6 +2,9 @@
 # Builds ntgcalls for iPhone, which its authors do not offer, as NTGCalls.xcframework.
 #
 #   native/build.sh /path/to/work/folder /path/to/output/folder
+#
+# Keep the work folder, and the next build does only what has changed. For that, nothing here may touch a file that stays
+# the same: Ninja goes by the time of the last change.
 set -euo pipefail
 
 NTGCALLS_COMMIT=7b8580f6a3ee3a48c7019d1cdcf67c72d43219a6  # 4.0.0rc4
@@ -16,8 +19,19 @@ SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 JOBS="$(sysctl -n hw.ncpu)"
 NTGCALLS="$WORK/ntgcalls"
 
+# With another version of any of these, nothing in the work folder can be used again.
+VERSIONS="$NTGCALLS_COMMIT $FFMPEG_VERSION $MINIMUM_IOS $SDK $(xcrun --sdk iphoneos --show-sdk-build-version)"
+if [ "$(cat "$WORK/versions" 2>/dev/null)" != "$VERSIONS" ]; then
+    echo "== Starting from nothing"
+    rm -rf "${WORK:?}"/*
+    echo "$VERSIONS" > "$WORK/versions"
+fi
+
 property() {
     grep "^$1=" "$NTGCALLS/version.properties" | cut -d= -f2
+}
+copy_if_changed() {
+    cmp -s "$1" "$2" || cp "$1" "$2"
 }
 download() {
     [ -f "$2" ] || { curl -sSfL --retry 5 "$1" -o "$2.part" && mv "$2.part" "$2"; }
@@ -29,21 +43,36 @@ if [ ! -d "$NTGCALLS" ]; then
     git -C "$NTGCALLS" remote add origin https://github.com/pytgcalls/ntgcalls.git
     git -C "$NTGCALLS" fetch --quiet --depth 1 origin "$NTGCALLS_COMMIT"
     git -C "$NTGCALLS" checkout --quiet --detach FETCH_HEAD
-    pwsh -NoProfile -File "$ROOT/../../scripts/apply.ps1" -Source "$NTGCALLS" -Patches "$ROOT/patches"
 fi
-cp "$ROOT/CMakeLists.txt" "$NTGCALLS/CMakeLists.txt"
+if ! diff -r "$ROOT/patches" "$WORK/patches" > /dev/null 2>&1; then
+    echo "== Patches"
+    if [ -d "$WORK/patches" ]; then
+        # Take back the earlier ones.
+        sed -n 's/^=== FILE //p' "$WORK"/patches/*.edits | sort -u | while read -r file; do
+            git -C "$NTGCALLS" checkout --quiet HEAD -- "$file"
+        done
+        rm -rf "$WORK/patches"
+    fi
+    pwsh -NoProfile -File "$ROOT/../../scripts/apply.ps1" -Source "$NTGCALLS" -Patches "$ROOT/patches"
+    cp -R "$ROOT/patches" "$WORK/patches"
+fi
+copy_if_changed "$ROOT/CMakeLists.txt" "$NTGCALLS/CMakeLists.txt"
 mkdir -p "$NTGCALLS/ios"
-cp "$ROOT"/src/* "$NTGCALLS/ios/"
+for file in "$ROOT"/src/*; do
+    copy_if_changed "$file" "$NTGCALLS/ios/$(basename "$file")"
+done
 
 if [ ! -d "$WORK/webrtc" ]; then
     echo "== WebRTC"
     download "https://github.com/pytgcalls/webrtc-build/releases/download/m$(property version.webrtc)/webrtc.ios.tar.gz" "$WORK/webrtc.tar.gz"
     tar -xzf "$WORK/webrtc.tar.gz" -C "$WORK"
+    rm "$WORK/webrtc.tar.gz"
 fi
 if [ ! -d "$WORK/artifacts/include/boost" ]; then
     echo "== Boost (only its headers, which are the same everywhere)"
     download "https://github.com/pytgcalls/boost/releases/download/v$(property version.boost)/boost.android.tar.gz" "$WORK/boost.tar.gz"
     tar -xzf "$WORK/boost.tar.gz" -C "$WORK" artifacts/include
+    rm "$WORK/boost.tar.gz"
 fi
 
 if [ ! -f "$WORK/ffmpeg/lib/libavformat.a" ]; then
@@ -65,6 +94,7 @@ if [ ! -f "$WORK/ffmpeg/lib/libavformat.a" ]; then
         make -j"$JOBS" > make.log 2>&1 || { tail -40 make.log; exit 1; }
         make install > /dev/null
     )
+    rm -rf "$WORK/ffmpeg-$FFMPEG_VERSION" "$WORK/ffmpeg.tar.xz"
 fi
 
 echo "== Compiler"

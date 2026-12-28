@@ -27,7 +27,7 @@ The others see your video once the picture from the glasses arrives.
 
 You join muted, with the iPhone's sound. Turning on the glasses switches the sound and the microphone to them and turns the microphone on; turning them off goes back to the iPhone, muted.
 
-The gear on the list of video chats opens the settings. They count from the next call you join.
+The gear opens the settings, on the list of video chats and in a call. If you change something in a call, the video starts again, which takes a few seconds.
 
 | Setting | Choice | What it does |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ The gear on the list of video chats opens the settings. They count from the next
 
 ## When something does not work
 
-In a call, there are two buttons at the top right:
+In a call, there are two more buttons next to the gear at the top right:
 
 - **Log** says in plain words what happened, newest first, and saves or sends it as a text file. It is also on the list of video chats. When the app got stuck and you had to close it, look under **Earlier logs**.
 - The **stethoscope** shows live numbers: the sound from the microphone through ntgcalls to Telegram, and how many pictures a second come from the glasses.

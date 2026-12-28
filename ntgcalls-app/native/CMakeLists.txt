@@ -25,6 +25,15 @@ endfunction()
 
 include(cmake/GitUtils.cmake)
 
+# Every configuration downloads two headers again that everything includes, and then everything has to be compiled again.
+# Keep what is there; build.sh starts from nothing when a version changes. CMake keeps the original as _GitFile.
+macro(GitFile)
+    cmake_parse_arguments(KEPT "" "URL;DIRECTORY;OUTPUT_VARIABLE" "" ${ARGN})
+    if (NOT KEPT_DIRECTORY OR NOT EXISTS "${KEPT_DIRECTORY}")
+        _GitFile(${ARGN})
+    endif ()
+endmacro()
+
 # libwebrtc.a uses Chromium's C++ library (std::__Cr), so everything that talks to it must use the same headers.
 file(READ "${WEBRTC_DIR}/VERSIONS" WEBRTC_DATA)
 string(REGEX MATCH "WEBRTC_SRC_THIRD_PARTY_LIBCXX_SRC_COMMIT=([^ \n]+)" _ "${WEBRTC_DATA}")

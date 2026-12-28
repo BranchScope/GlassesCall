@@ -6,6 +6,7 @@ struct CallView: View {
 
     @State private var isShowingDiagnostics = false
     @State private var isShowingLog = false
+    @State private var isShowingSettings = false
 
     var body: some View {
         @Bindable var session = self.session
@@ -39,6 +40,13 @@ struct CallView: View {
         .sheet(isPresented: self.$isShowingLog) {
             LogView()
         }
+        .sheet(isPresented: self.$isShowingSettings, onDismiss: {
+            Task {
+                await session.applySettings()
+            }
+        }, content: {
+            SettingsView()
+        })
         .alert("Call ended", isPresented: .constant(self.endReason != nil)) {
             Button("OK", action: self.close)
         } message: {
@@ -59,7 +67,7 @@ struct CallView: View {
     }
 
     private var header: some View {
-        VStack(spacing: 2) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(self.session.call.title)
                 .font(.headline)
                 .lineLimit(1)
@@ -81,14 +89,17 @@ struct CallView: View {
                 Text(warning)
                     .font(.subheadline)
                     .foregroundStyle(.yellow)
-                    .multilineTextAlignment(.center)
             }
         }
         .foregroundStyle(.white)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, 92)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Room for the three buttons.
+        .padding(.trailing, 140)
         .overlay(alignment: .topTrailing) {
             HStack(spacing: 0) {
+                self.headerButton("gearshape", label: "Settings") {
+                    self.isShowingSettings = true
+                }
                 self.headerButton("list.bullet.rectangle", label: "Log") {
                     self.isShowingLog = true
                 }

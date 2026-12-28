@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// What the settings screen changes. A call takes it over when you join.
-struct CallSettings {
+/// What the settings screen changes. A call takes it over when you join, and when you close the screen during the call.
+struct CallSettings: Equatable {
     static let sizeKey = "CallSettings.size"
     static let soundKey = "CallSettings.sound"
     static let soundRateKey = "CallSettings.soundRate"
@@ -61,7 +61,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Video")
                 } footer: {
-                    Text("Each is the most that Bluetooth carries for that size. The glasses can still go lower when the connection is bad.")
+                    Text("Each is the most that Bluetooth carries for that size. The glasses can still go lower when the connection is bad. In a call, changes count once you close this screen, and the video starts again for a few seconds.")
                 }
 
                 Section {
