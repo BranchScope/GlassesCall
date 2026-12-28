@@ -184,6 +184,10 @@ final class CallSession: Identifiable {
         }
         glasses.size = self.settings.size
         glasses.soundRate = self.glassesSoundRate
+        let bitrate = self.settings.soundBitrate.rawValue
+        self.engineQueue.async {
+            try? engine.setSoundBitrate(bitrate)
+        }
     }
 
     // MARK: - Joining and leaving
@@ -397,19 +401,28 @@ final class CallSession: Identifiable {
         guard self.settings != previous, !self.hasEnded else {
             return
         }
-        CallLog.shared.write(.app, "Settings changed: \(self.settings.size.rawValue) video, \(self.settings.sound.rawValue) sound, \(self.settings.soundRate.rawValue) Hz, echo removal \(self.settings.removesEcho ? "on" : "off").")
-        self.hasStreamSoundFailed = false
-        self.glasses.size = self.settings.size
-        self.glasses.soundRate = self.glassesSoundRate
+        CallLog.shared.write(.app, "Settings changed: \(self.settings.size.rawValue) video, \(self.settings.sound.rawValue) sound, \(self.settings.soundRate.rawValue) Hz, echo removal \(self.settings.removesEcho ? "on" : "off"), up to \(self.settings.soundBitrate.rawValue / 1000) kbps to Telegram.")
+        if self.settings.soundBitrate != previous.soundBitrate {
+            let bitrate = self.settings.soundBitrate.rawValue
+            do {
+                try await self.onEngine { try $0.setSoundBitrate(bitrate) }
+            } catch {
+                CallLog.shared.write(.sound, "The bitrate of the sound could not be changed: \(error.localizedDescription)", level: .warning)
+            }
+        }
         if self.settings.removesEcho != previous.removesEcho {
             self.audio.setRemovesStreamEcho(self.settings.removesEcho)
             if self.microphone == .stream, self.settings.sound == .stream {
                 self.microphone = await self.audio.use(.stream)
             }
         }
-        var previousWithNewEcho = previous
-        previousWithNewEcho.removesEcho = self.settings.removesEcho
-        if self.isCameraOn, self.settings != previousWithNewEcho {
+        guard self.settings.size != previous.size || self.settings.sound != previous.sound || self.settings.soundRate != previous.soundRate else {
+            return
+        }
+        self.hasStreamSoundFailed = false
+        self.glasses.size = self.settings.size
+        self.glasses.soundRate = self.glassesSoundRate
+        if self.isCameraOn {
             // prepareGlassesSound changes the microphone before the glasses film again.
             self.glasses.start()
         }

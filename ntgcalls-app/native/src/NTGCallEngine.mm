@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -46,8 +47,8 @@ namespace {
         return NO;
     }
 
-    AudioDescription audio_description() {
-        return AudioDescription(BaseMediaDescription::MediaSource::External, kSampleRate, 1, "", true, std::nullopt, BaseMediaDescription::Format::PCM);
+    AudioDescription audio_description(const std::optional<uint32_t> bitrate = std::nullopt) {
+        return AudioDescription(BaseMediaDescription::MediaSource::External, kSampleRate, 1, "", true, bitrate, BaseMediaDescription::Format::PCM);
     }
 
     // A size of 0 means "as it comes".
@@ -177,6 +178,18 @@ namespace {
 
 @implementation NTGCallEngine {
     std::unique_ptr<NTgCalls> _calls;
+    BOOL _hasCall;
+    BOOL _isMuted;
+    // What we send. nullopt is WebRTC's own choice, or no video.
+    std::optional<uint32_t> _soundBitrate;
+    std::optional<VideoDescription> _camera;
+    // Used on the microphone's thread, too.
+    std::mutex _soundMutex;
+    bool _holdsSoundBack;
+}
+
+- (void)updateCapture {
+    _calls->set_stream_sources(kCallId, StreamManager::Mode::Capture, MediaDescription(audio_description(_soundBitrate), std::nullopt, _camera));
 }
 
 - (instancetype)init {
@@ -243,7 +256,9 @@ namespace {
     std::string payload;
     const BOOL created = attempt(error, [&] {
         payload = _calls->create_call(kCallId);
-        _calls->set_stream_sources(kCallId, StreamManager::Mode::Capture, MediaDescription(audio_description()));
+        _hasCall = YES;
+        _camera = std::nullopt;
+        [self updateCapture];
         _calls->set_stream_sources(kCallId, StreamManager::Mode::Playback, MediaDescription(audio_description(), std::nullopt, video_description(0, 0, 0), video_description(0, 0, 0)));
     });
     return created ? [NSString stringWithUTF8String:payload.c_str()] : nil;
@@ -264,12 +279,14 @@ namespace {
 }
 
 - (void)stop {
+    _hasCall = NO;
     attempt(nil, [&] {
         _calls->stop(kCallId);
     });
 }
 
 - (void)setMuted:(BOOL)muted {
+    _isMuted = muted;
     attempt(nil, [&] {
         if (muted) {
             _calls->mute(kCallId);
@@ -279,17 +296,44 @@ namespace {
     });
 }
 
-- (BOOL)setVideoEnabled:(BOOL)enabled width:(NSInteger)width height:(NSInteger)height framesPerSecond:(NSInteger)framesPerSecond error:(NSError **)error {
-    return attempt(error, [&] {
-        std::optional<VideoDescription> camera;
-        if (enabled) {
-            camera = video_description(static_cast<int16_t>(width), static_cast<int16_t>(height), static_cast<uint8_t>(framesPerSecond));
-        }
-        _calls->set_stream_sources(kCallId, StreamManager::Mode::Capture, MediaDescription(audio_description(), std::nullopt, camera));
+- (BOOL)setSoundBitrate:(NSInteger)bitrate error:(NSError **)error {
+    _soundBitrate = static_cast<uint32_t>(bitrate);
+    if (!_hasCall) {
+        return YES;
+    }
+    // ntgcalls makes a new channel for the sound, and that is never muted at first. Nothing may get through until it is.
+    {
+        const std::lock_guard lock(_soundMutex);
+        _holdsSoundBack = _isMuted;
+    }
+    const BOOL changed = attempt(error, [&] {
+        [self updateCapture];
     });
+    [self setMuted:_isMuted];
+    const std::lock_guard lock(_soundMutex);
+    _holdsSoundBack = false;
+    return changed;
+}
+
+- (BOOL)setVideoEnabled:(BOOL)enabled width:(NSInteger)width height:(NSInteger)height framesPerSecond:(NSInteger)framesPerSecond error:(NSError **)error {
+    const BOOL changed = attempt(error, [&] {
+        _camera = std::nullopt;
+        if (enabled) {
+            _camera = video_description(static_cast<int16_t>(width), static_cast<int16_t>(height), static_cast<uint8_t>(framesPerSecond));
+        }
+        [self updateCapture];
+    });
+    if (!changed) {
+        _camera = std::nullopt;
+    }
+    return changed;
 }
 
 - (BOOL)sendAudio:(NSData *)samples error:(NSError **)error {
+    const std::lock_guard lock(_soundMutex);
+    if (_holdsSoundBack) {
+        return YES;
+    }
     const auto* start = static_cast<const uint8_t*>(samples.bytes);
     return attempt(error, [&] {
         _calls->send_external_frame(kCallId, StreamManager::Device::Microphone, bytes::binary(start, start + samples.length), frame_data(0, 0, wrtc::models::Codec::PCM));

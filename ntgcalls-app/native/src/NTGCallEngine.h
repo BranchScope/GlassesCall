@@ -52,6 +52,8 @@ __attribute__((visibility("default")))
 - (void)stop;
 
 - (void)setMuted:(BOOL)muted;
+/// The most our sound may use on its way to Telegram, in bits a second. Can be set before the call and during it.
+- (BOOL)setSoundBitrate:(NSInteger)bitrate error:(NSError **)error NS_SWIFT_NAME(setSoundBitrate(_:));
 - (BOOL)setVideoEnabled:(BOOL)enabled
                   width:(NSInteger)width
                  height:(NSInteger)height

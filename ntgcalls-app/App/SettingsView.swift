@@ -6,6 +6,15 @@ struct CallSettings: Equatable {
     static let soundKey = "CallSettings.sound"
     static let soundRateKey = "CallSettings.soundRate"
     static let removesEchoKey = "CallSettings.removesEcho"
+    static let soundBitrateKey = "CallSettings.soundBitrate"
+
+    /// The most our sound may use on its way to Telegram, in bits a second.
+    enum SoundBitrate: Int {
+        case high = 192_000
+        case medium = 96_000
+        /// What WebRTC takes when nobody asks for anything.
+        case low = 32_000
+    }
 
     var size = GlassesCamera.Size.smooth
     /// The sound to use while the glasses film.
@@ -14,6 +23,7 @@ struct CallSettings: Equatable {
     var soundRate = GlassesCamera.SoundRate.rate48000
     /// From the glasses' studio sound. The iPhone's own microphone always has it.
     var removesEcho = true
+    var soundBitrate = SoundBitrate.high
 
     static var saved: CallSettings {
         let defaults = UserDefaults.standard
@@ -30,6 +40,9 @@ struct CallSettings: Equatable {
         if let removesEcho = defaults.object(forKey: self.removesEchoKey) as? Bool {
             settings.removesEcho = removesEcho
         }
+        if let soundBitrate = SoundBitrate(rawValue: defaults.integer(forKey: self.soundBitrateKey)) {
+            settings.soundBitrate = soundBitrate
+        }
         return settings
     }
 }
@@ -40,6 +53,7 @@ struct SettingsView: View {
     @AppStorage(CallSettings.soundKey) private var sound = CallSettings().sound
     @AppStorage(CallSettings.soundRateKey) private var soundRate = CallSettings().soundRate
     @AppStorage(CallSettings.removesEchoKey) private var removesEcho = CallSettings().removesEcho
+    @AppStorage(CallSettings.soundBitrateKey) private var soundBitrate = CallSettings().soundBitrate
 
     var body: some View {
         NavigationStack {
@@ -61,7 +75,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Video")
                 } footer: {
-                    Text("Each is the most that Bluetooth carries for that size. The glasses can still go lower when the connection is bad. In a call, changes count once you close this screen, and the video starts again for a few seconds.")
+                    Text("Each is the most that Bluetooth carries for that size. The glasses can still go lower when the connection is bad. In a call, changes count once you close this screen. Another video or microphone makes the video start again, which takes a few seconds.")
                 }
 
                 Section {
@@ -90,6 +104,18 @@ struct SettingsView: View {
                     } footer: {
                         Text("Removing the echo keeps the others from hearing themselves. Turn it off if your voice sounds cut off while they speak.")
                     }
+                }
+
+                Section {
+                    Picker("Quality", selection: self.$soundBitrate) {
+                        Text("High, 192 kbps (default)").tag(CallSettings.SoundBitrate.high)
+                        Text("Medium, 96 kbps").tag(CallSettings.SoundBitrate.medium)
+                        Text("Low, 32 kbps").tag(CallSettings.SoundBitrate.low)
+                    }
+                } header: {
+                    Text("Your sound to Telegram")
+                } footer: {
+                    Text("Uses the iPhone's internet connection, not Bluetooth.")
                 }
             }
             .navigationTitle("Settings")

@@ -27,7 +27,7 @@ The others see your video once the picture from the glasses arrives.
 
 You join muted, with the iPhone's sound. Turning on the glasses switches the sound and the microphone to them and turns the microphone on; turning them off goes back to the iPhone, muted.
 
-The gear opens the settings, on the list of video chats and in a call. If you change something in a call, the video starts again, which takes a few seconds.
+The gear opens the settings, on the list of video chats and in a call. If you change the video or the microphone in a call, the video starts again, which takes a few seconds.
 
 | Setting | Choice | What it does |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ The gear opens the settings, on the list of video chats and in a call. If you ch
 | | iPhone only | Nothing but the video goes over Bluetooth |
 | Studio sound | Quality | 48, 44.1 or 16 kHz |
 | | Remove echo | Takes the others' voices, which the glasses' microphone picks up from their loudspeakers, out of your sound with WebRTC's echo canceller |
+| Your sound to Telegram | High (default), medium or low | At most 192, 96 or 32 kbps. Uses the iPhone's internet connection, not Bluetooth |
 
 ## When something does not work
 
