@@ -55,7 +55,15 @@ final class CallSession: Identifiable {
     private(set) var canManage = false
     private(set) var pictures: [RemotePicture] = []
     var problem: String?
+    /// Glasses that are not connected were asked for, with this choice. The screen says so and asks what to do.
+    var missingGlasses: CameraSource?
+    /// For a few seconds after the camera was changed without anybody asking for it.
+    private(set) var cameraNotice: String?
+    /// Where the small picture of two cameras is.
+    private(set) var bubbleCorner = UserDefaults.standard.string(forKey: CallSession.bubbleCornerKey).flatMap(Bubble.Corner.init(rawValue:)) ?? .topRight
+    private(set) var isBubbleSideways = false
 
+    private static let bubbleCornerKey = "CallSession.bubbleCorner"
     @ObservationIgnored let ownFeed: VideoFeed
     let phoneCamera = PhoneCamera()
     @ObservationIgnored let traffic = Traffic()
@@ -188,6 +196,11 @@ final class CallSession: Identifiable {
                 videoStatistics.countSkipped()
             }
         }
+        mixer.bubbleHandler = { [weak self] isSideways in
+            Task { @MainActor [weak self] in
+                self?.isBubbleSideways = isSideways
+            }
+        }
         glasses.frameHandler = { pixelBuffer, time in
             if mixer.isLarge(.glasses) {
                 videoStatistics.countArrival(pixelBuffer, takenAt: time)
@@ -213,6 +226,7 @@ final class CallSession: Identifiable {
         glasses.size = self.settings.size
         glasses.soundRate = self.glassesSoundRate
         self.setUpMixer()
+        mixer.putBubble(in: self.bubbleCorner)
         let bitrate = self.settings.soundBitrate.rawValue
         let receivedHeight = self.settings.receivedVideoHeight
         self.engineQueue.async {
@@ -471,15 +485,40 @@ final class CallSession: Identifiable {
             }
         }
         if self.settings.camera != self.cameraSource {
-            await self.use(self.settings.camera)
+            await self.choose(self.settings.camera)
         }
         await self.updateSending()
     }
 
     // MARK: - Our video
 
-    func toggleCamera() async {
-        if self.isCameraOn {
+    /// Changes to this camera, unless it needs glasses that are not connected: then `missingGlasses` is set and everything
+    /// stays as it is. `isSure` tries it all the same.
+    func choose(_ source: CameraSource, turnsOn: Bool = false, isSure: Bool = false) async {
+        let startsGlasses = source.usesGlasses && (self.isCameraOn ? !self.cameraSource.usesGlasses : turnsOn)
+        if startsGlasses, !isSure, !(await self.glasses.canStart()) {
+            guard !self.hasEnded else {
+                return
+            }
+            CallLog.shared.write(.glasses, "The glasses are not connected, so the camera stays as it is.", level: .warning)
+            // The settings screen may have saved it already.
+            self.save(self.cameraSource)
+            self.missingGlasses = source
+            return
+        }
+        guard !self.hasEnded else {
+            return
+        }
+        await self.use(source)
+        if turnsOn, !self.isCameraOn {
+            await self.toggleCamera(isSure: true)
+        }
+    }
+
+    func toggleCamera(isSure: Bool = false) async {
+        if !self.isCameraOn, !isSure {
+            await self.choose(self.cameraSource, turnsOn: true)
+        } else if self.isCameraOn {
             CallLog.shared.write(.video, "You turned the camera off.")
             self.isCameraOn = false
             self.phoneCamera.stop()
@@ -511,16 +550,15 @@ final class CallSession: Identifiable {
     }
 
     /// Also for the next call. Does not turn the camera on.
-    func use(_ source: CameraSource) async {
+    private func use(_ source: CameraSource) async {
         let previous = self.cameraSource
         self.cameraSource = source
-        self.settings.camera = source
-        UserDefaults.standard.set(source.rawValue, forKey: CallSettings.cameraKey)
+        self.save(source)
         self.setUpMixer()
         guard self.isCameraOn, source != previous else {
             return
         }
-        CallLog.shared.write(.video, "You switched to: \(source.title).")
+        CallLog.shared.write(.video, "The camera is now: \(source.title).")
         if source.phonePosition != previous.phonePosition {
             if let position = source.phonePosition {
                 self.phoneCamera.start(position, isLowPower: self.isLowPower)
@@ -536,6 +574,81 @@ final class CallSession: Identifiable {
             await self.leaveGlassesSound(mutes: false)
         }
         await self.updateSending()
+    }
+
+    private func save(_ source: CameraSource) {
+        self.settings.camera = source
+        UserDefaults.standard.set(source.rawValue, forKey: CallSettings.cameraKey)
+    }
+
+    /// Runs while the call is on the screen. With two cameras, the iPhone's goes on alone when the glasses are gone.
+    func watchGlasses() async {
+        var hasFilmed = false
+        var goneSince: Double?
+        var stuckSince: Double?
+        while !Task.isCancelled, !self.hasEnded {
+            let now = ProcessInfo.processInfo.systemUptime
+            if self.isCameraOn, self.cameraSource.isDouble {
+                let state = self.glasses.state
+                let isGone = self.glasses.isLinked && !self.glasses.isInReach
+                goneSince = isGone ? goneSince ?? now : nil
+                var isStuck = false
+                if state == .streaming {
+                    hasFilmed = true
+                } else if case .connecting = state {
+                    // In the background they cannot start again, however long it takes.
+                    isStuck = hasFilmed && UIApplication.shared.applicationState != .background
+                }
+                stuckSince = isStuck ? stuckSince ?? now : nil
+
+                // Longer at first: someone may be putting them on.
+                if case let .failed(text) = state {
+                    await self.leaveGlasses(text)
+                } else if let goneSince, now - goneSince >= (hasFilmed ? 3 : 20) {
+                    await self.leaveGlasses("Your glasses are disconnected.")
+                } else if let stuckSince, now - stuckSince >= 15 {
+                    await self.leaveGlasses("Your glasses stopped sending video.")
+                }
+            } else {
+                hasFilmed = false
+                goneSince = nil
+                stuckSince = nil
+            }
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    private func leaveGlasses(_ reason: String) async {
+        CallLog.shared.write(.glasses, "Going on with the iPhone's camera alone: \(reason)", level: .warning)
+        await self.use(self.cameraSource.phonePosition == .front ? .front : .back)
+        let notice = "\(reason) Now using the iPhone's camera."
+        self.cameraNotice = notice
+        Task {
+            try? await Task.sleep(for: .seconds(6))
+            if self.cameraNotice == notice {
+                self.cameraNotice = nil
+            }
+        }
+    }
+
+    // MARK: - The small picture of two cameras
+
+    var showsBubble: Bool {
+        return self.isCameraOn && self.cameraSource.isDouble && self.glasses.state == .streaming && self.phoneCamera.state == .running
+    }
+
+    /// While a finger moves it. The others see it move, too.
+    func holdBubble(at center: CGPoint) {
+        self.mixer.holdBubble(at: center)
+    }
+
+    /// Also for the next call.
+    func putBubble(in corner: Bubble.Corner) {
+        self.mixer.putBubble(in: corner)
+        if self.bubbleCorner != corner {
+            self.bubbleCorner = corner
+            UserDefaults.standard.set(corner.rawValue, forKey: Self.bubbleCornerKey)
+        }
     }
 
     func swapCameras() {

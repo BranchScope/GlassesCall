@@ -183,10 +183,7 @@ struct CameraChoices: View {
     var body: some View {
         Picker("Camera", selection: Binding(get: { self.session.cameraSource }, set: { source in
             Task {
-                await self.session.use(source)
-                if self.turnsOn, !self.session.isCameraOn {
-                    await self.session.toggleCamera()
-                }
+                await self.session.choose(source, turnsOn: self.turnsOn)
             }
         })) {
             ForEach(CameraSource.allCases) { source in
@@ -218,6 +215,82 @@ struct CameraSwitch: View {
                 .background(Color.black.opacity(0.6), in: Circle())
         }
         .accessibilityLabel("Switch camera")
+    }
+}
+
+/// Lies unseen over the small picture of two cameras, which is part of the video itself, and moves it to another corner.
+struct BubbleHandle: View {
+    let session: CallSession
+    /// Whether the video fills the screen, as in `VideoFeedSurface.Style.wholeScreen`.
+    let isFillSwitched: Bool
+    let tapped: () -> Void
+    /// true when a finger begins to move it, false when it lets go.
+    let moved: (Bool) -> Void
+
+    private struct Drag: Equatable {
+        let distance: CGSize
+        /// With the swing it has when the finger lets go.
+        let end: CGSize
+    }
+
+    /// Goes back to nil by itself, also when iOS takes the finger away from us.
+    @GestureState private var drag: Drag?
+
+    var body: some View {
+        GeometryReader { geometry in
+            let video = self.videoSize(in: geometry.size)
+            let size = Bubble.size(isSideways: self.session.isBubbleSideways)
+            let center = Bubble.center(in: self.session.bubbleCorner, isSideways: self.session.isBubbleSideways)
+
+            Color.clear
+                .frame(width: video.width * size.width, height: video.height * size.height)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: self.tapped)
+                .gesture(
+                    DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                        .updating(self.$drag) { value, drag, _ in
+                            drag = Drag(distance: value.translation, end: value.predictedEndTranslation)
+                        }
+                )
+                .accessibilityElement()
+                .accessibilityLabel("Small camera picture")
+                .accessibilityValue(self.session.bubbleCorner.title)
+                .accessibilityActions {
+                    ForEach(Bubble.Corner.allCases) { corner in
+                        Button("Move to \(corner.title.lowercased())") {
+                            self.session.putBubble(in: corner)
+                        }
+                    }
+                }
+                .position(
+                    x: geometry.size.width / 2 + (center.x - 0.5) * video.width,
+                    y: geometry.size.height / 2 + (center.y - 0.5) * video.height
+                )
+                .onChange(of: self.drag) { previous, drag in
+                    guard video.width > 0, video.height > 0 else {
+                        return
+                    }
+                    if let drag {
+                        if previous == nil {
+                            self.moved(true)
+                        }
+                        self.session.holdBubble(at: CGPoint(x: center.x + drag.distance.width / video.width, y: center.y + drag.distance.height / video.height))
+                    } else if let previous {
+                        let end = CGPoint(x: center.x + previous.end.width / video.width, y: center.y + previous.end.height / video.height)
+                        self.session.putBubble(in: Bubble.Corner(nearestTo: end))
+                        self.moved(false)
+                    }
+                }
+        }
+        .ignoresSafeArea()
+    }
+
+    /// Our video is always upright, so this is what `VideoFeedView` makes of it.
+    private func videoSize(in screen: CGSize) -> CGSize {
+        let fills = (screen.height > screen.width) != self.isFillSwitched
+        let widthForHeight = screen.height * Bubble.wholeShape
+        let width = fills ? max(screen.width, widthForHeight) : min(screen.width, widthForHeight)
+        return CGSize(width: width, height: width / Bubble.wholeShape)
     }
 }
 

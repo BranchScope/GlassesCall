@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import UIKit
 
 /// What the others see of us.
@@ -78,6 +79,8 @@ final class CameraMixer: @unchecked Sendable {
 
     /// Called on any thread with what the others are to see.
     var handler: ((CVPixelBuffer) -> Void)?
+    /// Called on any thread when the camera in the bubble is turned: true for sideways.
+    var bubbleHandler: ((Bool) -> Void)?
 
     private struct Picture {
         let pixelBuffer: CVPixelBuffer
@@ -93,6 +96,25 @@ final class CameraMixer: @unchecked Sendable {
         var phone: Picture?
         /// iOS lets nobody draw with the graphics chip in the background, and stops the iPhone's camera there.
         var isInBackground = false
+
+        var corner = Bubble.Corner.topRight
+        var isBubbleSideways = false
+        /// Where a finger holds the bubble.
+        var heldCenter: CGPoint?
+        /// Where it was let go, and when. From there it glides into its corner.
+        var release: (center: CGPoint, time: Double)?
+
+        func bubbleCenter(at time: Double) -> CGPoint {
+            if let heldCenter = self.heldCenter {
+                return heldCenter
+            }
+            let rest = Bubble.center(in: self.corner, isSideways: self.isBubbleSideways)
+            guard let release = self.release, time - release.time < CameraMixer.glideTime else {
+                return rest
+            }
+            let left = pow(1 - max(time - release.time, 0) / CameraMixer.glideTime, 3)
+            return CGPoint(x: rest.x + (release.center.x - rest.x) * left, y: rest.y + (release.center.y - rest.y) * left)
+        }
 
         subscript(camera: Camera) -> Picture? {
             get {
@@ -110,6 +132,7 @@ final class CameraMixer: @unchecked Sendable {
 
     /// Older pictures belong to a camera that has stopped.
     private static let longestWait = 1.0
+    private static let glideTime = 0.35
 
     private let lock = NSLock()
     private var storage = Storage()
@@ -151,7 +174,42 @@ final class CameraMixer: @unchecked Sendable {
         return self.lock.withLock { self.storage.large == camera }
     }
 
+    // MARK: - The bubble
+
+    func holdBubble(at center: CGPoint) {
+        self.lock.withLock {
+            self.storage.heldCenter = Bubble.limited(center, isSideways: self.storage.isBubbleSideways)
+        }
+    }
+
+    /// Lets go of it, and has it glide from where it is.
+    func putBubble(in corner: Bubble.Corner) {
+        let now = ProcessInfo.processInfo.systemUptime
+        self.lock.withLock {
+            self.storage.release = (self.storage.bubbleCenter(at: now), now)
+            self.storage.heldCenter = nil
+            self.storage.corner = corner
+        }
+    }
+
+    /// Returns the new value if the camera in the bubble was turned.
+    private func followBubbleShape(_ pixelBuffer: CVPixelBuffer, from camera: Camera) -> Bool? {
+        let isSideways = CVPixelBufferGetWidth(pixelBuffer) > CVPixelBufferGetHeight(pixelBuffer)
+        return self.lock.withLock {
+            guard camera == self.storage.small, isSideways != self.storage.isBubbleSideways else {
+                return nil
+            }
+            self.storage.isBubbleSideways = isSideways
+            return isSideways
+        }
+    }
+
+    // MARK: - Pictures
+
     func add(_ pixelBuffer: CVPixelBuffer, from camera: Camera) {
+        if let isSideways = self.followBubbleShape(pixelBuffer, from: camera) {
+            self.bubbleHandler?(isSideways)
+        }
         let now = ProcessInfo.processInfo.systemUptime
         let (passes, mustDraw) = self.lock.withLock { () -> (Bool, Bool) in
             guard let small = self.storage.small else {
@@ -187,26 +245,39 @@ final class CameraMixer: @unchecked Sendable {
             return
         }
         let canvas = CGRect(origin: .zero, size: storage.size)
-        // A phone that shows the video on its whole screen cuts off the sides, since screens are narrower, up to 9:20. Its
-        // clock and buttons cover the top. The small picture stays clear of both.
-        let cutOff = max(0, (canvas.width - canvas.height * 9 / 20) / 2)
-        let sideMargin = (cutOff + canvas.width * 0.03).rounded()
-        let topMargin = (canvas.height * 0.15).rounded()
-        let border: CGFloat = 3
+        let bubbleSize = Bubble.size(isSideways: storage.isBubbleSideways)
+        let center = storage.bubbleCenter(at: ProcessInfo.processInfo.systemUptime)
+        let width = (canvas.width * bubbleSize.width).rounded()
+        let height = (canvas.height * bubbleSize.height).rounded()
+        // Core Image counts from the bottom.
+        let frame = CGRect(
+            x: (canvas.width * center.x - width / 2).rounded(),
+            y: (canvas.height * (1 - center.y) - height / 2).rounded(),
+            width: width,
+            height: height
+        )
+        let radius = (min(width, height) * 0.17).rounded()
+        let border = canvas.width / 360
 
         var image = Self.place(CIImage(cvPixelBuffer: large.pixelBuffer), in: canvas).composited(over: CIImage(color: .black).cropped(to: canvas))
 
-        // At the top right, away from the names that Telegram writes at the bottom.
-        let smallImage = CIImage(cvPixelBuffer: small.pixelBuffer)
-        let isUpright = smallImage.extent.height >= smallImage.extent.width
-        let width = (canvas.width * (isUpright ? 0.3 : 0.45)).rounded()
-        let height = (width * smallImage.extent.height / max(smallImage.extent.width, 1)).rounded()
-        let frame = CGRect(x: canvas.maxX - sideMargin - width, y: canvas.maxY - topMargin - height, width: width, height: height)
-        image = CIImage(color: .white).cropped(to: frame.insetBy(dx: -border, dy: -border)).composited(over: image)
-        image = Self.place(smallImage, in: frame).composited(over: image)
+        // A fine light edge, so that it stands out from a large picture that looks the same.
+        let edge = Self.rounded(frame.insetBy(dx: -border, dy: -border), radius: radius + border, color: CIColor(red: 1, green: 1, blue: 1, alpha: 0.4))
+        let shape = Self.rounded(frame, radius: radius, color: .black)
+        let smallImage = Self.place(CIImage(cvPixelBuffer: small.pixelBuffer), in: frame).composited(over: CIImage(color: .black).cropped(to: frame))
+        let bubble = smallImage.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: shape])
+        image = bubble.composited(over: edge.composited(over: image)).cropped(to: canvas)
 
         self.context.render(image, to: output, bounds: canvas, colorSpace: nil)
         self.handler?(output)
+    }
+
+    private static func rounded(_ area: CGRect, radius: CGFloat, color: CIColor) -> CIImage {
+        let filter = CIFilter.roundedRectangleGenerator()
+        filter.extent = area
+        filter.radius = Float(radius)
+        filter.color = color
+        return filter.outputImage ?? CIImage(color: color).cropped(to: area)
     }
 
     /// Fills the rectangle if the picture has a similar shape, otherwise shows all of it.

@@ -18,6 +18,8 @@ struct CallView: View {
     @State private var speakingId: String?
     @State private var showsControls = true
     @State private var isFillSwitched = false
+    /// Whether the buttons were there before a finger began to move the small picture.
+    @State private var hadControls = false
 
     var body: some View {
         let session = self.session
@@ -37,6 +39,15 @@ struct CallView: View {
             }
             .task {
                 await session.glasses.watchBattery()
+            }
+            .task {
+                await session.watchGlasses()
+            }
+            .onChange(of: session.cameraNotice) { _, notice in
+                if let notice {
+                    self.setShowsControls(true)
+                    AccessibilityNotification.Announcement(notice).post()
+                }
             }
             .onChange(of: session.glasses.state) {
                 Task {
@@ -74,6 +85,23 @@ struct CallView: View {
                 Button("OK", action: self.close)
             } message: {
                 Text(self.endReason ?? "")
+            }
+            .alert("Your glasses are not connected", isPresented: Binding(get: { session.missingGlasses != nil && self.endReason == nil }, set: { _ in session.missingGlasses = nil }), presenting: session.missingGlasses) { source in
+                if !session.isCameraOn {
+                    Button("Use the iPhone's camera") {
+                        Task {
+                            await session.choose(source.phonePosition == .front ? .front : .back, turnsOn: true)
+                        }
+                    }
+                }
+                Button("Try anyway") {
+                    Task {
+                        await session.choose(source, turnsOn: true, isSure: true)
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Take them out of the case, keep them near your iPhone and check that Meta AI shows them as connected.")
             }
             .alert("Something went wrong", isPresented: Binding(get: { session.problem != nil && self.endReason == nil && !self.isShowingParticipants }, set: { _ in session.problem = nil })) {
                 Button("OK") {}
@@ -230,6 +258,23 @@ struct CallView: View {
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
             }
+            if tile.id == VideoTile.ownId, self.session.showsBubble {
+                BubbleHandle(session: self.session, isFillSwitched: self.isFillSwitched) {
+                    self.setShowsControls(!self.showsControls)
+                } moved: { isMoving in
+                    self.moveBubble(isMoving)
+                }
+            }
+        }
+    }
+
+    /// The buttons make room for it. They stay away when it lands where they would cover it, until the next tap.
+    private func moveBubble(_ isMoving: Bool) {
+        if isMoving {
+            self.hadControls = self.showsControls
+            self.setShowsControls(false)
+        } else if self.hadControls, self.session.bubbleCorner.isTop {
+            self.setShowsControls(true)
         }
     }
 
@@ -291,7 +336,7 @@ struct CallView: View {
     /// What needs attention, and what our camera is doing while its video is not the large one.
     @ViewBuilder
     private func notice(_ main: VideoTile?) -> some View {
-        let warning = self.session.isMutedByAdmin ? "An admin has muted you." : self.session.audioProblem.map { "Microphone: \($0)" }
+        let warning = self.session.cameraNotice ?? (self.session.isMutedByAdmin ? "An admin has muted you." : self.session.audioProblem.map { "Microphone: \($0)" })
         let camera = self.session.isCameraOn && main != nil && main?.id != VideoTile.ownId ? self.session.cameraMessage : nil
         if let text = warning ?? camera {
             Label(text, systemImage: warning != nil ? "exclamationmark.triangle.fill" : self.session.cameraSource.image)

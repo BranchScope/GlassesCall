@@ -150,6 +150,39 @@ final class GlassesCamera {
         }
     }
 
+    /// Whether they can be turned on. Also true while they are not linked yet, because linking comes first then.
+    func canStart() async -> Bool {
+        guard UserDefaults.standard.bool(forKey: Self.wasLinkedKey), (try? self.configure()) != nil else {
+            return true
+        }
+        // The SDK can need a moment to notice glasses that were just switched on.
+        let canStart = try? await self.wait(seconds: 1) {
+            switch Wearables.shared.registrationState {
+            case .registered:
+                return self.isInReach
+            case .unavailable:
+                return false
+            default:
+                return true
+            }
+        }
+        return canStart ?? false
+    }
+
+    /// Whether Meta AI has linked them to this app.
+    var isLinked: Bool {
+        return self.isConfigured && Wearables.shared.registrationState == .registered
+    }
+
+    /// Whether any are connected to the iPhone.
+    var isInReach: Bool {
+        guard self.isConfigured else {
+            return false
+        }
+        let wearables = Wearables.shared
+        return wearables.devices.contains { wearables.deviceForIdentifier($0)?.linkState == .connected }
+    }
+
     private func readBattery() -> Battery? {
         guard self.isConfigured else {
             return nil

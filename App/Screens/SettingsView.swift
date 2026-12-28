@@ -134,7 +134,7 @@ struct SettingsView: View {
 
                 Section {
                     NavigationLink {
-                        ChoicePage(title: "Camera", choices: Self.cameras, selection: self.$camera, footer: "In a call, hold the camera button to switch. Two cameras at once use up both batteries faster.")
+                        ChoicePage(title: "Camera", choices: Self.cameras, selection: self.$camera, footer: "In a call, hold the camera button to switch. Drag the small picture to the corner you like. Two cameras at once use up both batteries faster.")
                     } label: {
                         self.row("Camera", image: self.camera.image, value: self.camera.title)
                     }
