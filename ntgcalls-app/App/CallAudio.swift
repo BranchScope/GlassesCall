@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import NTGCalls
 import os
 
 /// The phone's side of the sound: microphone in, the others out. Both directions are 48 kHz, one channel, 16 bit, in
@@ -36,6 +37,11 @@ final class CallAudio: @unchecked Sendable {
         var output = "none"
         var sampleRate = 0
         var removesEcho = false
+        /// How late the others' voices come back from the glasses, in milliseconds. Begins with a guess of about 20. -1
+        /// with the iPhone's own echo removal, which does not say.
+        var echoDelay = -1
+        /// How much of that echo is taken away, in decibels.
+        var echoReduction = 0.0
         /// How many pieces of 10 ms the microphone has delivered.
         var pieces = 0
         /// The loudest recent sample, from 0 to 1.
@@ -60,6 +66,8 @@ final class CallAudio: @unchecked Sendable {
     var statusHandler: ((Status) -> Void)?
     /// Called with the microphone that is really in use, on the queue above.
     var microphoneHandler: ((Microphone) -> Void)?
+    /// Whether to take the others' voices out of the microphone in the glasses' video. Set it before the start.
+    var removesStreamEcho = true
 
     private let playback = SampleQueue(capacity: Int(CallAudio.sampleRate) / 2)
     private let meter = SoundMeter()
@@ -77,6 +85,8 @@ final class CallAudio: @unchecked Sendable {
     private var inputFormat: AVAudioFormat?
     private var hasTap = false
     private var streamRecorder: Recorder?
+    private var echoRemover: EchoRemover?
+    private var loggedEchoDelay = -1
     private var hasLoggedDelivery = false
     private var lastRoute = ""
     private var secondsWithoutHeadset = 0
@@ -283,12 +293,25 @@ final class CallAudio: @unchecked Sendable {
         self.status.level = reading.level
         self.status.gain = reading.gain
         self.status.delivery = reading.delivery
+        self.checkEcho()
         if !self.hasLoggedDelivery, reading.delivery > 0, reading.pieces - self.piecesAtStart > 200 {
             self.hasLoggedDelivery = true
             CallLog.shared.write(.sound, "The microphone delivers \(reading.delivery) ms at a time, at \(self.status.sampleRate) Hz.")
         }
         self.updateRoute()
         self.statusHandler?(self.status)
+    }
+
+    private func checkEcho() {
+        guard let echoRemover = self.echoRemover else {
+            return
+        }
+        self.status.echoDelay = echoRemover.delay
+        self.status.echoReduction = echoRemover.reduction
+        if self.status.echoDelay >= 0, abs(self.status.echoDelay - self.loggedEchoDelay) >= 100 {
+            self.loggedEchoDelay = self.status.echoDelay
+            CallLog.shared.write(.sound, "The others' voices come back from the glasses after about \(self.status.echoDelay) ms and are being taken out.")
+        }
     }
 
     private func restart(_ reason: String) {
@@ -393,6 +416,13 @@ final class CallAudio: @unchecked Sendable {
             self.hasTap = false
         }
         self.streamRecorder = nil
+        if let echoRemover = self.echoRemover, self.status.echoDelay >= 0 {
+            CallLog.shared.write(.sound, "Echo at the end: after \(self.status.echoDelay) ms, " + String(format: "%.0f dB quieter, ", self.status.echoReduction) + "lined up again \(echoRemover.jumps) times.")
+        }
+        self.echoRemover = nil
+        self.loggedEchoDelay = -1
+        self.status.echoDelay = -1
+        self.status.echoReduction = 0
         self.engine.stop()
         self.engine = AVAudioEngine()
     }
@@ -408,11 +438,15 @@ final class CallAudio: @unchecked Sendable {
         guard let playbackFormat = AVAudioFormat(standardFormatWithSampleRate: Self.sampleRate, channels: 1) else {
             throw AudioError(errorDescription: "The loudspeaker cannot be used.")
         }
+        // iOS removes echo only from its own microphones.
+        let echoRemover = self.microphone == .stream && self.removesStreamEcho ? EchoRemover() : nil
+        self.echoRemover = echoRemover
         let playback = self.playback
         let source = AVAudioSourceNode(format: playbackFormat) { _, _, frameCount, bufferList -> OSStatus in
             for buffer in UnsafeMutableAudioBufferListPointer(bufferList) {
                 if let samples = buffer.mData?.assumingMemoryBound(to: Float.self) {
                     playback.read(into: samples, count: Int(frameCount))
+                    echoRemover?.notePlayed(samples, count: Int(frameCount))
                 }
             }
             return noErr
@@ -427,7 +461,7 @@ final class CallAudio: @unchecked Sendable {
             try engine.start()
             self.inputFormat = nil
             self.status.sampleRate = 0
-            self.status.removesEcho = false
+            self.status.removesEcho = echoRemover != nil
             return
         }
 
@@ -449,7 +483,7 @@ final class CallAudio: @unchecked Sendable {
 
     private func makeRecorder(_ format: AVAudioFormat) -> Recorder? {
         let leveler = VoiceLeveler(maximumGain: self.microphone == .bluetooth ? 12 : 6)
-        return Recorder(inputFormat: format, leveler: leveler, meter: self.meter, handler: { [weak self] piece in
+        return Recorder(inputFormat: format, echoRemover: self.echoRemover, leveler: leveler, meter: self.meter, handler: { [weak self] piece in
             self?.captureHandler?(piece)
         })
     }
@@ -465,10 +499,11 @@ private final class Recorder {
     private let converter: AVAudioConverter
     private let meter: SoundMeter
     private let handler: (Data) -> Void
+    private let echoRemover: EchoRemover?
     private var leveler: VoiceLeveler
     private var pending = Data()
 
-    init?(inputFormat: AVAudioFormat, leveler: VoiceLeveler, meter: SoundMeter, handler: @escaping (Data) -> Void) {
+    init?(inputFormat: AVAudioFormat, echoRemover: EchoRemover?, leveler: VoiceLeveler, meter: SoundMeter, handler: @escaping (Data) -> Void) {
         guard
             inputFormat.sampleRate > 0,
             inputFormat.channelCount > 0,
@@ -480,6 +515,7 @@ private final class Recorder {
         }
         self.monoFormat = monoFormat
         self.converter = converter
+        self.echoRemover = echoRemover
         self.leveler = leveler
         self.meter = meter
         self.handler = handler
@@ -532,10 +568,132 @@ private final class Recorder {
         while self.pending.count >= CallAudio.bytesPerPiece {
             var piece = Data(self.pending.prefix(CallAudio.bytesPerPiece))
             self.pending = Data(self.pending.dropFirst(CallAudio.bytesPerPiece))
-            self.leveler.process(&piece)
+            // Before the voice is made louder: the echo must still be as loud as it came.
+            self.echoRemover?.process(&piece)
+            self.leveler.process(&piece, othersSpeak: self.echoRemover?.othersSpeak ?? false)
             self.meter.add(piece, gain: self.leveler.gain)
             self.handler(piece)
         }
+    }
+}
+
+/// Takes the others' voices out of what the microphone in the glasses' video hears. For that it needs what was played, in
+/// step with what was recorded: for every piece from the microphone, one piece of what went to the loudspeaker.
+private final class EchoRemover: @unchecked Sendable {
+    private static let samplesPerPiece = CallAudio.bytesPerPiece / 2
+    /// Bluetooth can hold back the microphone for a while and then deliver everything at once.
+    private static let capacity = Int(CallAudio.sampleRate) * 3 / 2
+    /// If this much is left even after such a burst, sound from the microphone was lost, and the two are out of step. What
+    /// was played must never come after its echo.
+    private static let mostLeft = Int(CallAudio.sampleRate) * 6 / 100
+    private static let leftAfterwards = Int(CallAudio.sampleRate) * 2 / 100
+
+    private struct Storage {
+        var samples = [Int16](repeating: 0, count: EchoRemover.capacity)
+        var start = 0
+        var count = 0
+
+        mutating func drop(_ number: Int) {
+            self.start = (self.start + number) % self.samples.count
+            self.count -= number
+        }
+    }
+
+    private let remover: NTGEchoRemover
+    private let storage = OSAllocatedUnfairLock(uncheckedState: Storage())
+
+    // Used only where the microphone's sound is taken.
+    private var played = [Int16](repeating: 0, count: EchoRemover.samplesPerPiece)
+    private var pieces = 0
+    private var leastLeft = Int.max
+    private var piecesSinceOthers = Int.max
+    /// How often the two were out of step.
+    private(set) var jumps = 0
+
+    init?() {
+        guard let remover = NTGEchoRemover() else {
+            CallLog.shared.write(.sound, "The echo canceller could not be made.", level: .warning)
+            return nil
+        }
+        self.remover = remover
+    }
+
+    var delay: Int {
+        return self.remover.delay
+    }
+
+    var reduction: Double {
+        return self.remover.reduction
+    }
+
+    /// Whether the others were to be heard in the last second. Their echo comes late.
+    var othersSpeak: Bool {
+        return self.piecesSinceOthers < 100
+    }
+
+    /// Called on the loudspeaker's thread, also when it plays silence.
+    func notePlayed(_ samples: UnsafePointer<Float>, count: Int) {
+        self.storage.withLockUnchecked { storage in
+            let capacity = storage.samples.count
+            for index in 0 ..< count {
+                storage.samples[(storage.start + storage.count) % capacity] = Int16(max(-1, min(1, samples[index])) * 32767)
+                if storage.count < capacity {
+                    storage.count += 1
+                } else {
+                    storage.start = (storage.start + 1) % capacity
+                }
+            }
+        }
+    }
+
+    func process(_ piece: inout Data) {
+        self.takePlayed()
+        let energy = self.played.reduce(Float(0)) { sum, sample in
+            let value = Float(sample) / 32768
+            return sum + value * value
+        }
+        if (energy / Float(self.played.count)).squareRoot() > 0.003 {
+            self.piecesSinceOthers = 0
+        } else if self.piecesSinceOthers < Int.max {
+            self.piecesSinceOthers += 1
+        }
+        piece.withUnsafeMutableBytes { bytes in
+            if let recorded = bytes.bindMemory(to: Int16.self).baseAddress {
+                self.remover.process(recorded: recorded, played: self.played)
+            }
+        }
+    }
+
+    /// Fills `played` with the next piece, or with silence when nothing is there yet.
+    private func takePlayed() {
+        let size = Self.samplesPerPiece
+        let left = self.storage.withLockUnchecked { storage -> Int in
+            let capacity = storage.samples.count
+            guard storage.count >= size else {
+                for index in 0 ..< size {
+                    self.played[index] = 0
+                }
+                return storage.count
+            }
+            for index in 0 ..< size {
+                self.played[index] = storage.samples[(storage.start + index) % capacity]
+            }
+            storage.drop(size)
+            return storage.count
+        }
+        self.leastLeft = min(self.leastLeft, left)
+        self.pieces += 1
+        guard self.pieces >= 300 else {
+            return
+        }
+        // The least over 3 seconds: right after a burst there should be almost nothing.
+        if self.leastLeft > Self.mostLeft {
+            let excess = self.leastLeft - Self.leftAfterwards
+            self.storage.withLockUnchecked { $0.drop(excess) }
+            self.jumps += 1
+        }
+        self.pieces = 0
+        self.leastLeft = Int.max
     }
 }
 
@@ -554,7 +712,7 @@ private struct VoiceLeveler {
         self.maximumGain = maximumGain
     }
 
-    mutating func process(_ piece: inout Data) {
+    mutating func process(_ piece: inout Data, othersSpeak: Bool) {
         let maximumGain = self.maximumGain
         var gain = self.gain
         var speech = self.speech
@@ -568,7 +726,8 @@ private struct VoiceLeveler {
                 return sum + value * value
             }
             let loudness = (energy / Float(samples.count)).squareRoot()
-            if loudness > Self.silence {
+            // While the others speak, a quiet sound may be what is left of their echo. It must not turn up the volume.
+            if loudness > Self.silence, !othersSpeak || (speech > 0 && loudness > speech) {
                 // Much quieter than the voice so far is a pause: forget the voice only slowly then.
                 let isPause = loudness < speech * 0.3
                 speech += (loudness - speech) * (loudness > speech ? 0.25 : isPause ? 0.001 : 0.01)

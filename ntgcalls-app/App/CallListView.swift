@@ -8,6 +8,7 @@ struct CallListView: View {
     @State private var session: CallSession?
     @State private var isConfirmingLogOut = false
     @State private var isShowingLog = false
+    @State private var isShowingSettings = false
 
     var body: some View {
         NavigationStack {
@@ -47,6 +48,11 @@ struct CallListView: View {
                         self.isShowingLog = true
                     }
                 }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Settings", systemImage: "gearshape") {
+                        self.isShowingSettings = true
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Log out") {
                         self.isConfirmingLogOut = true
@@ -55,6 +61,9 @@ struct CallListView: View {
             }
             .sheet(isPresented: self.$isShowingLog) {
                 LogView()
+            }
+            .sheet(isPresented: self.$isShowingSettings) {
+                SettingsView()
             }
             .confirmationDialog("Log out of Telegram in this app?", isPresented: self.$isConfirmingLogOut, titleVisibility: .visible) {
                 Button("Log out", role: .destructive) {

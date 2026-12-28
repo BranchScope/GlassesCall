@@ -33,13 +33,16 @@ final class GlassesCamera {
 
     /// What is asked of the glasses. Not offered: 720 x 1280, which needs more than Bluetooth can carry.
     enum Size: String, CaseIterable {
-        /// 504 x 896
-        case sharp
         /// 360 x 640
         case smooth
+        /// 504 x 896
+        case sharp
 
         var width: Int { return self == .sharp ? 504 : 360 }
         var height: Int { return self == .sharp ? 896 : 640 }
+        /// Pictures a second. Measured on an iPhone 16 Pro with sound on the same Bluetooth connection: the large picture
+        /// broke down at 24 after half a minute and held at 15. The small one at 30 is as many pixels as that.
+        var rate: Int { return self == .sharp ? 15 : 30 }
         fileprivate var resolution: StreamingResolution { return self == .sharp ? .medium : .low }
     }
 
@@ -61,44 +64,10 @@ final class GlassesCamera {
         }
     }
 
-    /// All that Meta offers from 15 on.
-    private static let rates = [15, 24, 30]
-    /// Measured on an iPhone 16 Pro: with the sound of a call on the same Bluetooth connection, 504 x 896 at 24 pictures a
-    /// second (10.8 million pixels) broke down to 3.5 pictures after half a minute, and at 15 (6.8 million) it held.
-    private static let pixelsPerSecondWithSound = 7_000_000
-    /// Without sound there is more room. How much has not been measured, so this allows one step more.
-    private static let pixelsPerSecondAlone = 11_000_000
-
-    /// Used from the next start on, like everything here.
-    var size = Size(rawValue: UserDefaults.standard.string(forKey: "GlassesCamera.size") ?? "") ?? .sharp {
-        didSet {
-            UserDefaults.standard.set(self.size.rawValue, forKey: "GlassesCamera.size")
-        }
-    }
-    private var wantedRate = UserDefaults.standard.object(forKey: "GlassesCamera.rate") as? Int ?? 30 {
-        didSet {
-            UserDefaults.standard.set(self.wantedRate, forKey: "GlassesCamera.rate")
-        }
-    }
-    var isSharingBluetoothWithSound = true
+    /// Used from the next start on, like `soundRate`.
+    var size = Size.smooth
     /// nil leaves the microphone out of the video stream.
     @ObservationIgnored var soundRate: SoundRate?
-
-    /// What Bluetooth can carry at the chosen size.
-    var possibleRates: [Int] {
-        let limit = self.isSharingBluetoothWithSound ? Self.pixelsPerSecondWithSound : Self.pixelsPerSecondAlone
-        return Self.rates.filter { self.size.width * self.size.height * $0 <= limit }
-    }
-
-    /// Pictures a second.
-    var rate: Int {
-        get {
-            return self.possibleRates.last { $0 <= self.wantedRate } ?? 15
-        }
-        set {
-            self.wantedRate = newValue
-        }
-    }
 
     private(set) var state: State = .off
 
@@ -336,12 +305,12 @@ final class GlassesCamera {
 
         let soundRate = self.soundRate
         let sound = soundRate.map { ", with its microphone at \($0.rawValue) Hz in the video" } ?? ""
-        CallLog.shared.write(.glasses, "Asking the glasses for \(self.size.width) x \(self.size.height) at \(self.rate) pictures a second\(sound).")
+        CallLog.shared.write(.glasses, "Asking the glasses for \(self.size.width) x \(self.size.height) at \(self.size.rate) pictures a second\(sound).")
         let configuration = StreamConfiguration(
             videoCodec: .raw,
             audioCodec: soundRate.map { .pcm(sampleRate: $0.sampleRate, numberOfChannels: 1) },
             resolution: self.size.resolution,
-            frameRate: UInt(self.rate)
+            frameRate: UInt(self.size.rate)
         )
         let openedCamera: MWDATCamera.Camera?
         do {

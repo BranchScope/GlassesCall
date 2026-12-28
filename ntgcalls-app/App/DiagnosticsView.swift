@@ -58,6 +58,8 @@ struct DiagnosticsView: View {
                 Row("Sample rate", "\(audio.sampleRate) Hz"),
                 Row("Delivered every", "\(audio.delivery) ms"),
                 Row("Echo removal", audio.removesEcho ? "on" : "off"),
+                Row("Echo comes after", audio.echoDelay < 0 ? "unknown" : "\(audio.echoDelay) ms"),
+                Row("Echo quieter by", String(format: "%.0f dB", audio.echoReduction)),
                 Row("Pieces recorded", "\(audio.pieces)"),
                 Row("Level (speak!)", "\(Int(audio.level * 100)) %"),
                 Row("Boost", String(format: "%.1f x", audio.gain)),
@@ -73,7 +75,7 @@ struct DiagnosticsView: View {
                 Row("Muted here", self.session.isMuted ? "yes" : "no"),
             ]),
             Block(title: "Video from the glasses", rows: [
-                Row("Asked for", "\(self.session.glasses.size.width) x \(self.session.glasses.size.height) at \(self.session.glasses.rate)"),
+                Row("Asked for", "\(self.session.glasses.size.width) x \(self.session.glasses.size.height) at \(self.session.glasses.size.rate)"),
                 Row("Size", video.size),
                 Row("Pictures a second", String(format: "%.1f", video.arrived)),
                 Row("Longest pause", "\(video.longestGap) ms"),

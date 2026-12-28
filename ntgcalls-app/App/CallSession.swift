@@ -36,11 +36,8 @@ final class CallSession: Identifiable {
     private(set) var isMuted = true
     /// Telegram does not let us speak until an admin allows it.
     private(set) var isMutedByAdmin = false
-    /// The sound in use. Without the glasses' camera it is the iPhone's, unless something else is chosen.
+    /// The sound in use. Without the glasses' camera it is the iPhone's.
     private(set) var microphone: CallAudio.Microphone = .phone
-    /// The sound to use while the glasses film.
-    private(set) var sound = CallAudio.Microphone(rawValue: UserDefaults.standard.string(forKey: "CallSession.sound") ?? "") ?? .bluetooth
-    private(set) var soundRate = GlassesCamera.SoundRate(rawValue: UserDefaults.standard.integer(forKey: "CallSession.soundRate")) ?? .rate48000
     /// Set only when it changes, so that the screen is not drawn again every second.
     private(set) var audioProblem: String?
     /// The glasses are wanted. Whether pictures are arriving is in `glasses.state`.
@@ -56,6 +53,7 @@ final class CallSession: Identifiable {
     @ObservationIgnored private(set) var audioStatus = CallAudio.Status()
     @ObservationIgnored private(set) var audioSource = 0
 
+    @ObservationIgnored private let settings = CallSettings.saved
     @ObservationIgnored private let telegram: TelegramService
     @ObservationIgnored private let engine = NTGCallEngine()
     /// ntgcalls waits for its own threads when something changes, sometimes for long. So it is never called from the main
@@ -69,7 +67,7 @@ final class CallSession: Identifiable {
     @ObservationIgnored private var connectionState: NTGConnectionState = .connecting
     @ObservationIgnored private var isSendingVideo = false
     @ObservationIgnored private var isRejoining = false
-    /// The glasses could not send their microphone with the video. Until it is chosen again, the one for calls takes over.
+    /// The glasses could not send their microphone with the video. Until they are turned on again, the one for calls takes over.
     @ObservationIgnored private var hasStreamSoundFailed = false
     @ObservationIgnored private var mustUnmuteForGlasses = false
     /// Nobody pressed the microphone button since the glasses turned the microphone on.
@@ -141,6 +139,7 @@ final class CallSession: Identifiable {
             }
         }
 
+        audio.removesStreamEcho = self.settings.removesEcho
         audio.microphoneHandler = { [weak self] microphone in
             Task { @MainActor [weak self] in
                 if let self, self.microphone != microphone {
@@ -156,7 +155,7 @@ final class CallSession: Identifiable {
         }
         glasses.microphoneFailureHandler = { [weak self] in
             self?.hasStreamSoundFailed = true
-            self?.updateGlasses()
+            self?.glasses.soundRate = nil
         }
 
         let sender = LatestPictureQueue(label: "glasses-to-call") { picture in
@@ -183,7 +182,8 @@ final class CallSession: Identifiable {
                 self?.handle(participant)
             }
         }
-        self.updateGlasses()
+        glasses.size = self.settings.size
+        glasses.soundRate = self.glassesSoundRate
     }
 
     // MARK: - Joining and leaving
@@ -381,50 +381,12 @@ final class CallSession: Identifiable {
     }
 
     private var glassesSound: CallAudio.Microphone {
-        return self.sound == .stream && self.hasStreamSoundFailed ? .bluetooth : self.sound
+        return self.settings.sound == .stream && self.hasStreamSoundFailed ? .bluetooth : self.settings.sound
     }
 
-    /// What the glasses can send depends on what else goes over Bluetooth.
-    private func updateGlasses() {
-        self.glasses.soundRate = self.glassesSound == .stream ? self.soundRate : nil
-        self.glasses.isSharingBluetoothWithSound = self.glassesSound != .phone
-    }
-
-    func use(_ sound: CallAudio.Microphone) async {
-        self.sound = sound
-        UserDefaults.standard.set(sound.rawValue, forKey: "CallSession.sound")
-        self.hasStreamSoundFailed = false
-        self.updateGlasses()
-        if self.isCameraOn {
-            // Meta wants the sound to be ready before the camera starts. prepareGlassesSound sees to that.
-            self.glasses.start()
-        } else {
-            self.microphone = await self.audio.use(sound == .stream ? .phone : sound)
-        }
-    }
-
-    func use(_ soundRate: GlassesCamera.SoundRate) {
-        self.soundRate = soundRate
-        UserDefaults.standard.set(soundRate.rawValue, forKey: "CallSession.soundRate")
-        self.hasStreamSoundFailed = false
-        self.updateGlasses()
-        self.restartGlasses()
-    }
-
-    func use(_ size: GlassesCamera.Size) {
-        self.glasses.size = size
-        self.restartGlasses()
-    }
-
-    func use(rate: Int) {
-        self.glasses.rate = rate
-        self.restartGlasses()
-    }
-
-    private func restartGlasses() {
-        if self.isCameraOn {
-            self.glasses.start()
-        }
+    /// nil when the video comes without sound.
+    private var glassesSoundRate: GlassesCamera.SoundRate? {
+        return self.glassesSound == .stream ? self.settings.soundRate : nil
     }
 
     func toggleCamera() async {
@@ -440,7 +402,7 @@ final class CallSession: Identifiable {
             self.isCameraOn = true
             self.mustUnmuteForGlasses = true
             self.hasStreamSoundFailed = false
-            self.updateGlasses()
+            self.glasses.soundRate = self.glassesSoundRate
             self.videoStatistics.start()
             self.glasses.start()
         }
@@ -467,7 +429,7 @@ final class CallSession: Identifiable {
         self.videoGate.isOpen = false
         do {
             try await self.onEngine {
-                // The most that can come. ntgcalls takes the pictures as they are, so a new choice needs no change here.
+                // The most that can come. ntgcalls takes the pictures as they are.
                 try $0.setVideo(enabled: isEnabled, width: GlassesCamera.Size.sharp.width, height: GlassesCamera.Size.sharp.height, framesPerSecond: 30)
             }
             // Pressed again in the meantime?

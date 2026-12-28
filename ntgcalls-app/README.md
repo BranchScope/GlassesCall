@@ -25,16 +25,20 @@ A small iPhone app that joins Telegram group video chats with your Ray-Ban Meta 
 
 The others see your video once the picture from the glasses arrives.
 
-You join muted, with the iPhone's sound. Turning on the glasses switches the sound and the microphone to them and turns the microphone on; turning them off goes back to the iPhone, muted. The settings button changes this, also while the glasses film. The video then starts again, which takes a few seconds.
+You join muted, with the iPhone's sound. Turning on the glasses switches the sound and the microphone to them and turns the microphone on; turning them off goes back to the iPhone, muted.
+
+The gear on the list of video chats opens the settings. They count from the next call you join.
 
 | Setting | Choice | What it does |
 | --- | --- | --- |
-| Sound | Glasses, voice | One voice at 16 kHz in both directions, as in a phone call. Keeps the sounds around you out |
-| | Glasses, studio | The glasses' microphone at up to 48 kHz inside the video, and full quality in your ears. Experimental at Meta: the others also hear what is around you, and perhaps themselves. If it does not work, the app goes back to voice |
-| | iPhone microphone, glasses' loudspeaker | 48 kHz from the iPhone, full quality in your ears. Turn the microphone on yourself |
-| | iPhone | Nothing but the video goes over Bluetooth |
-| Picture | Sharper or smoother | 504 x 896 or 360 x 640 |
-| Pictures a second | 15, 24 or 30 | Only what Bluetooth can carry with the other choices |
+| Video | Smoother (default) | 360 x 640 at 30 pictures a second |
+| | Sharper | 504 x 896 at 15 |
+| Sound while the glasses film | Glasses, studio (default) | The glasses' microphone at up to 48 kHz inside the video, and full quality in your ears. Experimental at Meta. The others also hear what is around you. If it does not work, the app goes back to voice |
+| | Glasses, voice | One voice at 16 kHz in both directions, as in a phone call. Keeps the sounds around you out |
+| | iPhone, call in the glasses | 48 kHz from the iPhone, full quality in your ears. Turn the microphone on yourself |
+| | iPhone only | Nothing but the video goes over Bluetooth |
+| Studio sound | Quality | 48, 44.1 or 16 kHz |
+| | Remove echo | Takes the others' voices, which the glasses' microphone picks up from their loudspeakers, out of your sound with WebRTC's echo canceller |
 
 ## When something does not work
 
@@ -50,7 +54,7 @@ The logs are also in the Files app under **On My iPhone > Glasses Call > Logs**.
 - Group video chats only. One-to-one calls and starting a video chat are not there yet.
 - You cannot be in the same video chat with the Telegram app at the same time with the same account.
 - Live streams, and chats so large that you may only listen, do not work.
-- Video from the glasses comes over Bluetooth, at up to 504 x 896 and 15 frames per second or 360 x 640 and 30. With the iPhone's sound, 504 x 896 goes up to 24. The glasses lower both by themselves when Bluetooth gets slow, but not below 15. Their 720 x 1280 needs Wi-Fi, which needs a permission that free Apple accounts cannot get.
+- Video from the glasses comes over Bluetooth, at up to 504 x 896 and 15 frames per second or 360 x 640 and 30. The glasses lower both by themselves when Bluetooth gets slow, but not below 15. Their 720 x 1280 needs Wi-Fi, which needs a permission that free Apple accounts cannot get.
 
 ## How it works
 
@@ -59,6 +63,7 @@ The logs are also in the Files app under **On My iPhone > Glasses Call > Logs**.
 | `App` | The app: TDLib for login and signalling, the glasses, sound, screens |
 | `native` | ntgcalls for iPhone, which its authors do not offer. `build.sh` downloads ntgcalls, WebRTC and FFmpeg, applies `patches` and adds `src` |
 | `native/src/NTGCallEngine.mm` | The bridge between Swift and ntgcalls |
+| `native/src/NTGEchoRemover.mm` | WebRTC's echo canceller for the glasses' studio sound |
 | `ci` | What GitHub runs |
 
 ntgcalls is by the [pytgcalls](https://github.com/pytgcalls/ntgcalls) project, under the LGPL 3.0. If you give the app to others, that license applies, and so do Telegram's rules for apps that use its API.

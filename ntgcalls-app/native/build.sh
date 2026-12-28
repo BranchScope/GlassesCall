@@ -93,10 +93,11 @@ echo "== NTGCalls.framework"
 FRAMEWORK="$WORK/NTGCalls.framework"
 rm -rf "$FRAMEWORK"
 mkdir -p "$FRAMEWORK/Headers" "$FRAMEWORK/Modules"
-cp "$ROOT/src/NTGCallEngine.h" "$FRAMEWORK/Headers/"
+cp "$ROOT/src/NTGCallEngine.h" "$ROOT/src/NTGEchoRemover.h" "$FRAMEWORK/Headers/"
 cat > "$FRAMEWORK/Modules/module.modulemap" <<EOF
 framework module NTGCalls {
     header "NTGCallEngine.h"
+    header "NTGEchoRemover.h"
     export *
 }
 EOF
@@ -122,6 +123,8 @@ EOF
 cat > "$WORK/exports.txt" <<'EOF'
 _OBJC_CLASS_$_NTGCallEngine
 _OBJC_METACLASS_$_NTGCallEngine
+_OBJC_CLASS_$_NTGEchoRemover
+_OBJC_METACLASS_$_NTGEchoRemover
 _OBJC_CLASS_$_NTGSourceGroup
 _OBJC_METACLASS_$_NTGSourceGroup
 EOF

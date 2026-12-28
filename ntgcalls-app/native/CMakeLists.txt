@@ -57,6 +57,7 @@ add_library(ntgcalls_ios STATIC
     ios/media_device.cpp
     ios/video_factory_config.mm
     ios/NTGCallEngine.mm
+    ios/NTGEchoRemover.mm
 )
 set_target_properties(ntgcalls_ios PROPERTIES
     C_STANDARD 17
