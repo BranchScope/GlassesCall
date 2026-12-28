@@ -68,6 +68,7 @@ struct DiagnosticsView: View {
             ]),
             Block(title: "2. ntgcalls", rows: [
                 Row("Pieces sent", "\(traffic.sent)"),
+                Row("Sound sent", "\(audio.sentBitrate) of \(audio.allowedBitrate) kbps"),
                 Row("Pieces refused", "\(traffic.refused)"),
                 Row("Last error", traffic.error ?? "none"),
                 Row("Pieces from the others", "\(traffic.received)"),

@@ -10,6 +10,8 @@
 #include <ntgcalls/ntgcalls.hpp>
 #include <rtc_base/time_utils.h>
 
+#include "counting_audio_encoder.hpp"
+
 using ntgcalls::ConnectionInfo;
 using ntgcalls::NTgCalls;
 using ntgcalls::media::AudioDescription;
@@ -227,6 +229,14 @@ namespace {
             copy([NSString stringWithFormat:@"%s:%u %@", message.file.c_str(), message.line, [NSString stringWithUTF8String:message.message.c_str()] ?: @""]);
         }
     });
+}
+
++ (int64_t)sentSoundBytes {
+    return wrtc::audio_factory::SentSound::bytes;
+}
+
++ (NSInteger)allowedSoundBitrate {
+    return wrtc::audio_factory::SentSound::allowed;
 }
 
 - (nullable NSString *)createCallAndReturnError:(NSError **)error {

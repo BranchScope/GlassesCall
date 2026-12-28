@@ -45,7 +45,7 @@ The gear opens the settings, on the list of video chats and in a call. If you ch
 In a call, there are two more buttons next to the gear at the top right:
 
 - **Log** says in plain words what happened, newest first, and saves or sends it as a text file. It is also on the list of video chats. When the app got stuck and you had to close it, look under **Earlier logs**.
-- The **stethoscope** shows live numbers: the sound from the microphone through ntgcalls to Telegram, and how many pictures a second come from the glasses.
+- The **stethoscope** shows live numbers: the sound from the microphone through ntgcalls to Telegram, and how many pictures a second come from the glasses. The log has the same every 10 seconds, with the bitrate of the picture and of the sound.
 
 The logs are also in the Files app under **On My iPhone > Glasses Call > Logs**. They have no names, messages or keys.
 

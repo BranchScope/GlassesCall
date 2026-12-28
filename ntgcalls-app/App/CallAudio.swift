@@ -50,6 +50,9 @@ final class CallAudio: @unchecked Sendable {
         var gain: Float = 1
         /// How much sound the microphone delivers at a time, in milliseconds. It arrives late by as much.
         var delivery = 0
+        /// What goes to Telegram and what may, in kilobits a second.
+        var sentBitrate = 0
+        var allowedBitrate = 0
         var restarts = 0
         var problem: String?
     }
@@ -87,6 +90,8 @@ final class CallAudio: @unchecked Sendable {
     private var loggedEchoDelay = -1
     private var removesStreamEcho = true
     private var hasLoggedDelivery = false
+    private var lastSoundCount = SoundCount()
+    private var lastLoggedSoundCount = SoundCount()
     private var lastRoute = ""
     private var secondsWithoutHeadset = 0
     private var wantsEchoRemoval = true
@@ -102,6 +107,8 @@ final class CallAudio: @unchecked Sendable {
             self.isRunning = true
             self.observe()
             self.restart("the call begins")
+            self.lastSoundCount = self.countSound()
+            self.lastLoggedSoundCount = self.lastSoundCount
             let watchdog = DispatchSource.makeTimerSource(queue: Self.queue)
             watchdog.schedule(deadline: .now() + 1, repeating: 1)
             watchdog.setEventHandler { [weak self] in
@@ -300,12 +307,49 @@ final class CallAudio: @unchecked Sendable {
         self.status.gain = reading.gain
         self.status.delivery = reading.delivery
         self.checkEcho()
+        self.checkBitrate()
         if !self.hasLoggedDelivery, reading.delivery > 0, reading.pieces - self.piecesAtStart > 200 {
             self.hasLoggedDelivery = true
             CallLog.shared.write(.sound, "The microphone delivers \(reading.delivery) ms at a time, at \(self.status.sampleRate) Hz.")
         }
         self.updateRoute()
         self.statusHandler?(self.status)
+    }
+
+    /// How much sound there has been up to a point in time.
+    private struct SoundCount {
+        var time = 0.0
+        var sentBytes: Int64 = 0
+        var pieces = 0
+    }
+
+    private func countSound() -> SoundCount {
+        return SoundCount(time: ProcessInfo.processInfo.systemUptime, sentBytes: NTGCallEngine.sentSoundBytes, pieces: self.meter.read().pieces)
+    }
+
+    private func checkBitrate() {
+        func sentBitrate(from start: SoundCount, to end: SoundCount) -> Double {
+            return Double(end.sentBytes - start.sentBytes) * 8 / 1000 / max(end.time - start.time, 0.001)
+        }
+
+        let count = self.countSound()
+        self.status.sentBitrate = Int(sentBitrate(from: self.lastSoundCount, to: count).rounded())
+        self.status.allowedBitrate = NTGCallEngine.allowedSoundBitrate / 1000
+        self.lastSoundCount = count
+
+        let start = self.lastLoggedSoundCount
+        guard count.time - start.time >= 10 else {
+            return
+        }
+        self.lastLoggedSoundCount = count
+        // Every piece is 10 ms, and every sample has 16 bits.
+        let recordedSeconds = Double(count.pieces - start.pieces) / 100
+        let recordedBitrate = recordedSeconds * Double(self.status.sampleRate) * 16 / 1000 / (count.time - start.time)
+        let sent = self.status.allowedBitrate == 0
+            ? "No sound has gone to Telegram yet."
+            : String(format: "Your sound goes to Telegram at %.0f kbps (Opus, up to %d allowed).", sentBitrate(from: start, to: count), self.status.allowedBitrate)
+        let recorded = String(format: "From the microphone come %.0f kbps, not compressed (%d Hz).", recordedBitrate, self.status.sampleRate)
+        CallLog.shared.write(.sound, "\(sent) \(recorded)")
     }
 
     private func checkEcho() {

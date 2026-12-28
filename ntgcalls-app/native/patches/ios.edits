@@ -126,3 +126,24 @@ The few places in ntgcalls that assume a computer whenever it is not Android.
         static constexpr std::array kLowerLayerMaxBitrates = {1200000, 3400000};
 #endif
 === END
+
+=== FILE wrtc/src/audio_factory/audio_encoder_factory.cpp
+=== FIND
+#include <wrtc/audio_factory/opus/opus_passthrough_encoder.hpp>
+=== REPLACE
+#include <wrtc/audio_factory/opus/opus_passthrough_encoder.hpp>
+#ifdef IS_IOS
+#include <counting_audio_encoder.hpp>
+#endif
+=== FIND
+            return builtin_->Create(env, format, options);
+=== REPLACE
+#ifdef IS_IOS
+            if (auto encoder = builtin_->Create(env, format, options)) {
+                return std::make_unique<CountingAudioEncoder>(std::move(encoder));
+            }
+            return nullptr;
+#else
+            return builtin_->Create(env, format, options);
+#endif
+=== END

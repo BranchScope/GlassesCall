@@ -38,6 +38,11 @@ __attribute__((visibility("default")))
 /// Everything ntgcalls has to say, and the warnings of WebRTC. Called on a background thread.
 + (void)setLogHandler:(void (^)(NSString *line))handler;
 
+/// Our sound on its way to Telegram since the app started, in bytes, without the headers of the packets.
+@property (class, nonatomic, readonly) int64_t sentSoundBytes;
+/// What the sound may use, in bits a second. 0 until the first sound goes out.
+@property (class, nonatomic, readonly) NSInteger allowedSoundBitrate;
+
 /// Returns what Telegram needs to let us in.
 - (nullable NSString *)createCallAndReturnError:(NSError **)error NS_SWIFT_NAME(createCall());
 /// Like `createCall`, for a call that Telegram has dropped us from.
